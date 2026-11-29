@@ -157,3 +157,38 @@ func CapImages(msgs []Message, keep int) []Message {
 	}
 	return msgs
 }
+
+// imageDisabled reports an API error meaning the selected model cannot accept
+// image input at all (e.g. a text-only model was configured).
+func imageDisabled(err error) bool {
+	if err == nil {
+		return false
+	}
+	e := strings.ToLower(err.Error())
+	return strings.Contains(e, "image input is not enabled") ||
+		strings.Contains(e, "does not support image") ||
+		strings.Contains(e, "image input is not supported")
+}
+
+func hasImages(msgs []Message) bool {
+	for _, m := range msgs {
+		if len(m.Images) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// stripImages removes every image from the conversation and leaves a note in
+// the turns that carried one, so the model knows what it is missing.
+func stripImages(msgs []Message) []Message {
+	out := make([]Message, len(msgs))
+	for i, m := range msgs {
+		if len(m.Images) > 0 {
+			m.Content = strings.TrimSpace(m.Content + fmt.Sprintf("\n[%d image(s) not shown: the current model has no vision. Ask the user to describe them, or switch agent.model to a vision model.]", len(m.Images)))
+			m.Images = nil
+		}
+		out[i] = m
+	}
+	return out
+}

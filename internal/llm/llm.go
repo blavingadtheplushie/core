@@ -195,6 +195,14 @@ func (c *Client) Chat(ctx context.Context, req Request) (*Response, error) {
 	}
 	var raw rawResponse
 	data, err := c.post(ctx, base+"/chat/completions", StyleOpenAI, body, &raw)
+	if err != nil && imageDisabled(err) && hasImages(req.Messages) {
+		// The model can't see images (e.g. a text-only model was selected in
+		// the dashboard). Degrade gracefully instead of failing the run:
+		// drop the images, tell the model, and retry once.
+		req.Messages = stripImages(req.Messages)
+		body["messages"] = openAIMessages(req.Messages)
+		data, err = c.post(ctx, base+"/chat/completions", StyleOpenAI, body, &raw)
+	}
 	if err != nil {
 		return nil, err
 	}

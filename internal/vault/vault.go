@@ -510,6 +510,19 @@ func (c *Client) Value(ctx context.Context, it Item, field string) (string, erro
 		if it.Login != nil && it.Login.Password != "" {
 			return it.Login.Password, nil
 		}
+		if it.Login == nil && it.Type == 2 {
+			// A secure note has no password field; its hidden field (or the
+			// note itself) IS the secret, even when the caller asked for
+			// "password" explicitly (vault_reveal defaults to it).
+			for _, fl := range it.Fields {
+				if fl.Type == 1 && fl.Value != "" {
+					return fl.Value, nil
+				}
+			}
+			if strings.TrimSpace(it.Notes) != "" {
+				return strings.TrimSpace(it.Notes), nil
+			}
+		}
 		if field == "" {
 			// Convenience: a note or a single hidden field also counts as "the" secret.
 			for _, fl := range it.Fields {

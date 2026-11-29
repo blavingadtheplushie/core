@@ -157,38 +157,54 @@ func (c *Client) chatAnthropic(ctx context.Context, base string, req Request) (*
 	if maxTokens <= 0 {
 		maxTokens = 8192 // required by the API
 	}
-	body := map[string]any{"model": req.Model, "max_tokens": maxTokens, "messages": msgs}
-	// Prompt caching: up to 4 breakpoints. Order is tools → system → messages,
-	// so a breakpoint on the last tool caches all tools (stable across runs),
-	// one on the system prompt caches it for the rest of the run, and one on
-	// the last message block makes each loop turn reuse the previous prefix.
-	if strings.TrimSpace(system) != "" {
-		body["system"] = []anthBlock{{Type: "text", Text: strings.TrimSpace(system), CacheControl: ephemeral()}}
-	}
-	if n := len(msgs); n > 0 {
-		if bl := msgs[n-1].Content; len(bl) > 0 && bl[len(bl)-1].Type != "thinking" {
-			bl[len(bl)-1].CacheControl = ephemeral()
+	build := func() map[string]any {
+		body := map[string]any{"model": req.Model, "max_tokens": maxTokens, "messages": msgs}
+		// Prompt caching: up to 4 breakpoints. Order is tools → system → messages,
+		// so a breakpoint on the last tool caches all tools (stable across runs),
+		// one on the system prompt caches it for the rest of the run, and one on
+		// the last message block makes each loop turn reuse the previous prefix.
+		if strings.TrimSpace(system) != "" {
+			body["system"] = []anthBlock{{Type: "text", Text: strings.TrimSpace(system), CacheControl: ephemeral()}}
 		}
-	}
-	// if req.Temperature != nil {
-	// 	body["temperature"] = min(*req.Temperature, 1) // Anthropic caps at 1
-	// }
-	if len(req.Tools) > 0 {
-		tools := make([]anthTool, 0, len(req.Tools))
-		for _, t := range req.Tools {
-			tools = append(tools, anthTool{Name: t.Function.Name, Description: t.Function.Description, InputSchema: t.Function.Parameters})
+		if n := len(msgs); n > 0 {
+			if bl := msgs[n-1].Content; len(bl) > 0 && bl[len(bl)-1].Type != "thinking" {
+				bl[len(bl)-1].CacheControl = ephemeral()
+			}
 		}
-		tools[len(tools)-1].CacheControl = ephemeral()
-		body["tools"] = tools
+		// if req.Temperature != nil {
+		// 	body["temperature"] = min(*req.Temperature, 1) // Anthropic caps at 1
+		// }
+		if len(req.Tools) > 0 {
+			tools := make([]anthTool, 0, len(req.Tools))
+			for _, t := range req.Tools {
+				tools = append(tools, anthTool{Name: t.Function.Name, Description: t.Function.Description, InputSchema: t.Function.Parameters})
+			}
+			tools[len(tools)-1].CacheControl = ephemeral()
+			body["tools"] = tools
+		}
+		return body
 	}
+	body := build()
 	var raw anthResponse
 	var data []byte
 	var err error
-	if req.OnText != nil {
-		body["stream"] = true
-		data, err = c.streamAnthropic(ctx, base+"/messages", body, &raw, req.OnText)
-	} else {
-		data, err = c.post(ctx, base+"/messages", StyleAnthropic, body, &raw)
+	send := func() {
+		if req.OnText != nil {
+			body["stream"] = true
+			data, err = c.streamAnthropic(ctx, base+"/messages", body, &raw, req.OnText)
+		} else {
+			data, err = c.post(ctx, base+"/messages", StyleAnthropic, body, &raw)
+		}
+	}
+	send()
+	if err != nil && imageDisabled(err) && hasImages(req.Messages) {
+		// The model can't see images (a text-only model was selected in the
+		// dashboard). Degrade gracefully instead of failing the run: drop
+		// the images, tell the model, and retry once.
+		req.Messages = stripImages(req.Messages)
+		_, msgs = toAnthropic(req.Messages)
+		body = build()
+		send()
 	}
 	if err != nil {
 		return nil, err

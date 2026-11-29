@@ -2,8 +2,12 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -46,5 +50,44 @@ func TestAlternativeContentShapes(t *testing.T) {
 		if res != nil && res.Raw == "" {
 			t.Error("raw body must be kept for diagnosis")
 		}
+	}
+}
+
+// A model without vision must not kill the run: images are stripped and the
+// request retried once.
+func TestChatImageDisabledDegrades(t *testing.T) {
+	calls := 0
+	var lastBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		b, _ := io.ReadAll(r.Body)
+		json.Unmarshal(b, &lastBody)
+		if calls == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"object":"error","message":"Image input is not enabled for this model","type":"invalid_request_invalid_args","code":"3051"}`))
+			return
+		}
+		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok without images"}}]}`))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "key")
+	img := Image{MediaType: "image/png", Data: "aGk="}
+	res, err := c.Chat(context.Background(), Request{Model: "m", Messages: []Message{{Role: "user", Content: "look at this", Images: []Image{img}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 calls (retry after stripping), got %d", calls)
+	}
+	if res.Message.Content != "ok without images" {
+		t.Errorf("content = %q", res.Message.Content)
+	}
+	msgs := lastBody["messages"].([]any)
+	first := msgs[0].(map[string]any)
+	if _, isParts := first["content"].([]any); isParts {
+		t.Errorf("retry must send plain text content, got %v", first["content"])
+	}
+	if !strings.Contains(fmt.Sprint(first["content"]), "no vision") {
+		t.Errorf("retry must note the missing images, got %v", first["content"])
 	}
 }

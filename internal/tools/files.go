@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -201,7 +202,7 @@ func registerFiles(d *Deps) {
 
 	d.Reg.Add(&core.Tool{
 		Name: "fs_edit", Category: "code", Emoji: "✂️",
-		Description: "Replaces an exact passage in a file. old_text must be unique unless replace_all=true. Prefer it over fs_write for small changes.",
+		Description: "Replaces an exact passage in a file. old_text must be unique unless replace_all=true. Prefer it over fs_write for small changes. If old_text is not found, the error shows the closest passage in the file to copy verbatim.",
 		Params: core.Obj(map[string]any{
 			"path":        core.Str("File path."),
 			"old_text":    core.Str("Exact text to replace (including indentation)."),
@@ -226,11 +227,17 @@ func registerFiles(d *Deps) {
 			}
 			s := string(data)
 			n := strings.Count(s, a.OldText)
-			if a.OldText == "" || n == 0 {
-				return "", errors.New("old_text not found — re-read the file with fs_read and copy the exact passage")
+			if a.OldText == "" {
+				return "", errors.New("old_text is empty")
+			}
+			if n == 0 {
+				if line, verbatim, ok := fuzzyLocate(s, a.OldText); ok {
+					return "", fmt.Errorf("old_text not found, but a near-match with different whitespace is at line %d. The file actually contains:\n%sRetry with old_text copied exactly from the passage above.", line, verbatim)
+				}
+				return "", errors.New("old_text not found (no whitespace-insensitive near-match either) — re-read the file with fs_read and copy the exact passage")
 			}
 			if n > 1 && !a.ReplaceAll {
-				return "", fmt.Errorf("old_text appears %d times — add context or set replace_all=true", n)
+				return "", fmt.Errorf("old_text appears %d times (lines %s) — add context to make it unique or set replace_all=true", n, occurrenceLines(s, a.OldText))
 			}
 			if a.ReplaceAll {
 				s = strings.ReplaceAll(s, a.OldText, a.NewText)
@@ -363,4 +370,73 @@ func goGrep(root, pattern string) (string, error) {
 		return "No matches.", nil
 	}
 	return strings.Join(hits, "\n"), nil
+}
+
+// occurrenceLines lists the 1-based line numbers of the first 10 occurrences
+// of sub in s, for fs_edit's "appears N times" error.
+func occurrenceLines(s, sub string) string {
+	var out []string
+	line, idx := 1, 0
+	for {
+		i := strings.Index(s[idx:], sub)
+		if i < 0 {
+			break
+		}
+		line += strings.Count(s[idx:idx+i], "\n")
+		if len(out) < 10 {
+			out = append(out, strconv.Itoa(line))
+		}
+		line += strings.Count(sub, "\n")
+		idx += i + len(sub)
+	}
+	joined := strings.Join(out, ", ")
+	if len(out) == 10 {
+		joined += "…"
+	}
+	return joined
+}
+
+// fuzzyLocate looks for old in s ignoring per-line whitespace differences
+// (the usual fs_edit failure: indentation copied from a misread display).
+// It returns the 1-based line of the match and the verbatim file text around
+// it, in fs_read's format, so the caller can copy the exact passage.
+func fuzzyLocate(s, old string) (line int, verbatim string, ok bool) {
+	trim := func(t string) string {
+		lines := strings.Split(t, "\n")
+		for i, l := range lines {
+			lines[i] = strings.TrimSpace(l)
+		}
+		return strings.Join(lines, "\n")
+	}
+	target := trim(old)
+	if target == "" {
+		return 0, "", false
+	}
+	fileLines := strings.Split(s, "\n")
+	tLines := strings.Split(target, "\n")
+	for i := 0; i+len(tLines) <= len(fileLines); i++ {
+		match := true
+		for j, tl := range tLines {
+			if strings.TrimSpace(fileLines[i+j]) != tl {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		start, end := i, i+len(tLines)
+		if start > 0 {
+			start--
+		}
+		if end < len(fileLines) {
+			end++
+		}
+		var b strings.Builder
+		for k := start; k < end; k++ {
+			fmt.Fprintf(&b, "%5d│ %s\n", k+1, fileLines[k])
+		}
+		return i + 1, b.String(), true
+	}
+	return 0, "", false
 }

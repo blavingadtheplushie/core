@@ -482,7 +482,7 @@ func (c *Client) Find(ref string) (Item, error) {
 	}
 	switch len(matches) {
 	case 0:
-		return Item{}, fmt.Errorf("no item \"%s\" in the vault", ref)
+		return Item{}, fmt.Errorf("no item \"%s\" in the vault%s", ref, c.suggest(ref))
 	case 1:
 		return matches[0], nil
 	}
@@ -496,6 +496,96 @@ func (c *Client) Find(ref string) (Item, error) {
 		return inFolder[0], nil
 	}
 	return Item{}, fmt.Errorf("several items are named \"%s\": use their ID", ref)
+}
+
+// suggest returns a " did you mean …?" hint listing the closest vault item
+// names, so a typo (e.g. OVH_FR1 for OVH_FR01) fails fast with a fix instead
+// of a dead end. Case and separators (- _ . space) are ignored when scoring.
+func (c *Client) suggest(ref string) string {
+	norm := func(s string) string {
+		s = strings.ToLower(strings.TrimSpace(s))
+		for _, r := range []string{"-", "_", ".", " ", "/"} {
+			s = strings.ReplaceAll(s, r, "")
+		}
+		return s
+	}
+	target := norm(ref)
+	if target == "" {
+		return ""
+	}
+	type cand struct {
+		name string
+		dist int
+	}
+	var best []cand
+	for _, it := range c.items {
+		n := norm(it.Name)
+		if n == "" {
+			continue
+		}
+		d := levenshtein(target, n)
+		// Also score a prefix/substring match, which edit distance alone
+		// undervalues on long names (CLOUDFLARE_API_TOKEN vs CLOUDFLAREAPITOKEN).
+		if strings.Contains(n, target) || strings.Contains(target, n) {
+			d -= len(n) / 4
+		}
+		if d < 0 {
+			d = 0
+		}
+		best = append(best, cand{it.Name, d})
+	}
+	if len(best) == 0 {
+		return ""
+	}
+	sort.Slice(best, func(i, j int) bool { return best[i].dist < best[j].dist })
+	limit := 3
+	if len(best) < limit {
+		limit = len(best)
+	}
+	// Only suggest when reasonably close: at least half the reference must match.
+	if best[0].dist > len(target)/2 {
+		return ""
+	}
+	names := make([]string, 0, limit)
+	for _, b := range best[:limit] {
+		names = append(names, "\""+b.name+"\"")
+	}
+	return " — did you mean " + strings.Join(names, ", ") + "?"
+}
+
+// levenshtein computes the edit distance between two strings.
+func levenshtein(a, b string) int {
+	la, lb := len(a), len(b)
+	if la == 0 {
+		return lb
+	}
+	if lb == 0 {
+		return la
+	}
+	prev := make([]int, lb+1)
+	cur := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		cur[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			m := prev[j] + 1 // deletion
+			if v := cur[j-1] + 1; v < m { // insertion
+				m = v
+			}
+			if v := prev[j-1] + cost; v < m { // substitution
+				m = v
+			}
+			cur[j] = m
+		}
+		prev, cur = cur, prev
+	}
+	return prev[lb]
 }
 
 var builtinFields = map[string]bool{"password": true, "username": true, "notes": true, "totp": true, "uri": true}

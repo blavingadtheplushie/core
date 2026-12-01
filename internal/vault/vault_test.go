@@ -72,6 +72,26 @@ func TestOpenAndResolve(t *testing.T) {
 	}
 }
 
+func TestFindSuggestsTypos(t *testing.T) {
+	c := client(t, "good")
+	if err := c.Open(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// A typo close to a real item must fail with a "did you mean" hint.
+	_, err := c.Find("CLOUDFLARE_API_TOKEN_OVH_FR1")
+	if err == nil || !strings.Contains(err.Error(), "did you mean") {
+		t.Fatalf("typo should suggest: %v", err)
+	}
+	if !strings.Contains(err.Error(), "CLOUDFLARE_API_TOKEN") {
+		t.Errorf("suggestion should include the real item: %v", err)
+	}
+	// A wildly different name must not suggest anything.
+	_, err = c.Find("zzzzzzqqqq")
+	if err == nil || strings.Contains(err.Error(), "did you mean") {
+		t.Fatalf("far name should fail without suggestion: %v", err)
+	}
+}
+
 func TestResolveEnvConvention(t *testing.T) {
 	c := client(t, "good")
 	ctx := context.Background()

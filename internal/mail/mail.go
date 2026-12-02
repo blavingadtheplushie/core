@@ -42,7 +42,10 @@ type Email struct {
 	Body      string `json:"body"`
 	RunID     string `json:"run_id"`
 	// Automated is true for auto-replies, bounces and bulk mail (never stored).
-	Automated bool   `json:"-"`
+	Automated bool `json:"-"`
+	// Fingerprint is the normalized subject+body used to detect the same
+	// campaign sent from rotating addresses / message-ids (never stored).
+	Fingerprint string `json:"-"`
 	CreatedAt string `json:"created_at"`
 }
 
@@ -281,15 +284,23 @@ func (s *Service) Fetch(ctx context.Context) (int, error) {
 		if e.MessageID != "" && s.st.Count(`SELECT COUNT(*) FROM emails WHERE message_id = ?`, e.MessageID) > 0 {
 			continue
 		}
-		res, err := s.st.DB.Exec(`INSERT INTO emails(direction, uid, message_id, in_reply_to, from_addr, to_addr, cc, subject, body, created_at) VALUES('in',?,?,?,?,?,?,?,?,?)`,
-			m.Uid, e.MessageID, e.InReplyTo, e.From, e.To, e.Cc, e.Subject, e.Body, store.Now())
+		// Same content already received (rotating senders / message-ids):
+		// store it but never wake the agent for it again.
+		dup := e.Fingerprint != "" && s.st.Count(`SELECT COUNT(*) FROM emails WHERE fingerprint = ? AND created_at >= ?`,
+			e.Fingerprint, time.Now().Add(-30*24*time.Hour).UTC().Format(time.RFC3339)) > 0
+		res, err := s.st.DB.Exec(`INSERT INTO emails(direction, uid, message_id, in_reply_to, from_addr, to_addr, cc, subject, body, fingerprint, created_at) VALUES('in',?,?,?,?,?,?,?,?,?,?)`,
+			m.Uid, e.MessageID, e.InReplyTo, e.From, e.To, e.Cc, e.Subject, e.Body, e.Fingerprint, store.Now())
 		if err != nil {
 			continue
 		}
 		e.ID, _ = res.LastInsertId()
 		e.Direction = "in"
 		e.CreatedAt = store.Now()
-		received = append(received, e)
+		if !dup {
+			received = append(received, e)
+		} else {
+			slog.Info("email duplicate content skipped", "from", e.From, "subject", e.Subject)
+		}
 	}
 	if err := <-done; err != nil {
 		return len(received), err
@@ -358,6 +369,7 @@ func parse(m *imap.Message, section *imap.BodySectionName) (Email, error) {
 	if len(e.Body) > 60000 {
 		e.Body = e.Body[:60000] + "\n…[truncated]"
 	}
+	e.Fingerprint = Fingerprint(e.Subject, e.Body)
 	return e, nil
 }
 
@@ -379,6 +391,7 @@ var (
 	reTag    = regexp.MustCompile(`(?s)<[^>]+>`)
 	reSpace  = regexp.MustCompile(`[ \t]+`)
 	reLines  = regexp.MustCompile(`\n{3,}`)
+	reWS     = regexp.MustCompile(`\s+`)
 )
 
 func HTMLToText(h string) string {
@@ -397,6 +410,18 @@ func (s *Service) Get(id int64) (Email, error) {
 	err := s.st.DB.QueryRow(`SELECT id, direction, COALESCE(message_id,''), COALESCE(in_reply_to,''), COALESCE(from_addr,''), COALESCE(to_addr,''), COALESCE(cc,''), COALESCE(subject,''), COALESCE(body,''), COALESCE(run_id,''), created_at FROM emails WHERE id = ?`, id).
 		Scan(&e.ID, &e.Direction, &e.MessageID, &e.InReplyTo, &e.From, &e.To, &e.Cc, &e.Subject, &e.Body, &e.RunID, &e.CreatedAt)
 	return e, err
+}
+
+// Fingerprint normalizes an email for near-duplicate detection: the same
+// content sent from rotating addresses / message-ids is still the same
+// campaign. Whitespace is collapsed, case folded, capped at 4 KB.
+func Fingerprint(subject, body string) string {
+	norm := func(s string) string { return reWS.ReplaceAllString(strings.ToLower(s), " ") }
+	f := norm(subject) + "\n" + norm(body)
+	if len(f) > 4096 {
+		f = f[:4096]
+	}
+	return f
 }
 
 // isAutomated spots mail that must never get an automatic answer

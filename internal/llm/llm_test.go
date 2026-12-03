@@ -53,6 +53,25 @@ func TestAlternativeContentShapes(t *testing.T) {
 	}
 }
 
+// Mistral serves GLM 5.4 with the reasoning inside the content array as
+// "thinking" parts (no reasoning_content field): the text must be kept and
+// the thinking surfaced as native reasoning.
+func TestThinkingPartsInContent(t *testing.T) {
+	body := `{"choices":[{"message":{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"The user says hi."}],"closed":true},{"type":"text","text":"hello!"}]},"finish_reason":"stop"}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body)) }))
+	defer srv.Close()
+	res, err := New(srv.URL, "").Chat(context.Background(), Request{Model: "m", Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Message.Content != "hello!" {
+		t.Errorf("content = %q, want %q", res.Message.Content, "hello!")
+	}
+	if res.Reasoning != "The user says hi." {
+		t.Errorf("reasoning = %q, want the thinking parts", res.Reasoning)
+	}
+}
+
 // A model without vision must not kill the run: images are stripped and the
 // request retried once.
 func TestChatImageDisabledDegrades(t *testing.T) {

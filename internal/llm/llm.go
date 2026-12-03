@@ -238,6 +238,26 @@ func (c *Client) Chat(ctx context.Context, req Request) (*Response, error) {
 	if reasoning == "" {
 		reasoning = ch.Message.Reasoning
 	}
+	// Some providers (Mistral serving GLM) put the reasoning inside the
+	// content array as "thinking" parts; decodeContent skips them, so they
+	// must be collected here to keep the thought trace.
+	var contentParts []struct {
+		Type     string `json:"type"`
+		Thinking []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"thinking"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(ch.Message.Content, &contentParts) == nil {
+		for _, p := range contentParts {
+			if p.Type == "thinking" {
+				for _, t := range p.Thinking {
+					reasoning += t.Text
+				}
+			}
+		}
+	}
 	return &Response{Message: msg, Reasoning: strings.TrimSpace(reasoning), FinishReason: ch.FinishReason, Usage: raw.Usage, Raw: textutil.Trunc(string(data), 3000)}, nil
 }
 

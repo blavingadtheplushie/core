@@ -234,7 +234,7 @@ func registerFiles(d *Deps) {
 				if line, verbatim, ok := fuzzyLocate(s, a.OldText); ok {
 					return "", fmt.Errorf("old_text not found, but a near-match with different whitespace is at line %d. The file actually contains:\n%sRetry with old_text copied exactly from the passage above.", line, verbatim)
 				}
-				return "", errors.New("old_text not found (no whitespace-insensitive near-match either) — re-read the file with fs_read and copy the exact passage")
+				return "", errors.New("old_text not found (no near-match even ignoring whitespace) — the passage is NOT in the file: do NOT retry the same call. fs_read the region and write old_text exactly as shown (watch gofmt alignment: struct fields are padded with spaces)")
 			}
 			if n > 1 && !a.ReplaceAll {
 				return "", fmt.Errorf("old_text appears %d times (lines %s) — add context to make it unique or set replace_all=true", n, occurrenceLines(s, a.OldText))
@@ -401,10 +401,14 @@ func occurrenceLines(s, sub string) string {
 // It returns the 1-based line of the match and the verbatim file text around
 // it, in fs_read's format, so the caller can copy the exact passage.
 func fuzzyLocate(s, old string) (line int, verbatim string, ok bool) {
+	// Collapse ALL whitespace runs (not just line edges): gofmt aligns struct
+	// fields ("Automated bool   `json:\"-\"`") and the model often writes
+	// old_text with single spaces (or the desired alignment), which must
+	// still count as a near-match.
 	trim := func(t string) string {
 		lines := strings.Split(t, "\n")
 		for i, l := range lines {
-			lines[i] = strings.TrimSpace(l)
+			lines[i] = strings.Join(strings.Fields(l), " ")
 		}
 		return strings.Join(lines, "\n")
 	}
@@ -413,11 +417,15 @@ func fuzzyLocate(s, old string) (line int, verbatim string, ok bool) {
 		return 0, "", false
 	}
 	fileLines := strings.Split(s, "\n")
+	normLines := make([]string, len(fileLines))
+	for i, l := range fileLines {
+		normLines[i] = strings.Join(strings.Fields(l), " ")
+	}
 	tLines := strings.Split(target, "\n")
 	for i := 0; i+len(tLines) <= len(fileLines); i++ {
 		match := true
 		for j, tl := range tLines {
-			if strings.TrimSpace(fileLines[i+j]) != tl {
+			if normLines[i+j] != tl {
 				match = false
 				break
 			}

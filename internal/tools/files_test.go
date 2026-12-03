@@ -68,6 +68,26 @@ func TestFSEditNearMatchHint(t *testing.T) {
 	}
 }
 
+func TestFSEditNearMatchGofmtAlignment(t *testing.T) {
+	d, reg := filesTestDeps(t)
+	os.MkdirAll(d.Cfg.WorkspaceDir, 0o755)
+	p := filepath.Join(d.Cfg.WorkspaceDir, "gofmt.go")
+	// gofmt-aligned struct fields: internal runs of spaces differ from old_text
+	os.WriteFile(p, []byte("type Email struct {\n\tID        int64  `json:\"id\"`\n\tAutomated bool   `json:\"-\"`\n\tCreatedAt string `json:\"created_at\"`\n}\n"), 0o644)
+	// old_text written with single spaces where the file has alignment padding
+	_, err := callFilesTool(t, reg, "fs_edit", map[string]any{"path": p, "old_text": "Automated bool `json:\"-\"`\nCreatedAt string `json:\"created_at\"`", "new_text": "x"})
+	if err == nil {
+		t.Fatal("expected a near-match error for alignment mismatch")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "near-match") || !strings.Contains(msg, "line 3") {
+		t.Fatalf("error should point at the aligned near-match: %v", msg)
+	}
+	if !strings.Contains(msg, "Automated bool   `json:\"-\"`") {
+		t.Fatalf("error should contain the verbatim aligned text: %q", msg)
+	}
+}
+
 func TestFSEditNoMatch(t *testing.T) {
 	d, reg := filesTestDeps(t)
 	os.MkdirAll(d.Cfg.WorkspaceDir, 0o755)

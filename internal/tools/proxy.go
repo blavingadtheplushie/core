@@ -100,11 +100,12 @@ func registerProxy(d *Deps) {
 				return "", err
 			}
 			var a struct {
-				Action, Name, Style, BaseURL, KeyRef string
-				Priority                             *int
-				Enabled                              *bool
-				Models                               []string
-				Headers                              map[string]string
+				Action, Name, Style, KeyRef string
+				BaseURL                      string `json:"base_url"`
+				Priority                     *int
+				Enabled                      *bool
+				Models                       []string
+				Headers                      map[string]string
 			}
 			if err := json.Unmarshal(args, &a); err != nil {
 				return "", err

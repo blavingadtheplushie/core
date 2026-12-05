@@ -49,6 +49,13 @@ func (rc *RunContext) CanManageAccess() bool {
 	return rc.Profile != nil && rc.Profile.IsAdmin()
 }
 
+// IsSelf is true for the agent's own autonomous runs (self-review,
+// scheduled tasks, reflection), which are trusted to read diagnostics
+// but still cannot change the whitelist.
+func (rc *RunContext) IsSelf() bool {
+	return rc.Source == "self"
+}
+
 func (rc *RunContext) Actor() string {
 	if rc.UserName != "" {
 		return rc.UserName

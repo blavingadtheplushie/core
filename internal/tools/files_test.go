@@ -49,22 +49,23 @@ func TestFSEditExact(t *testing.T) {
 	}
 }
 
-func TestFSEditNearMatchHint(t *testing.T) {
+func TestFSEditNearMatchAutoApplied(t *testing.T) {
 	d, reg := filesTestDeps(t)
 	os.MkdirAll(d.Cfg.WorkspaceDir, 0o755)
 	p := filepath.Join(d.Cfg.WorkspaceDir, "indent.txt")
 	os.WriteFile(p, []byte("alpha\n\t\tbeta\n\tgamma\n"), 0o644)
-	// wrong indentation: file has tabs, old_text has spaces
-	_, err := callFilesTool(t, reg, "fs_edit", map[string]any{"path": p, "old_text": "beta\n  gamma", "new_text": "x"})
-	if err == nil {
-		t.Fatal("expected an error for wrong indentation")
+	// wrong indentation: file has tabs, old_text has spaces — the edit is
+	// unambiguous, so it must be applied at the file's verbatim text
+	out, err := callFilesTool(t, reg, "fs_edit", map[string]any{"path": p, "old_text": "beta\n  gamma", "new_text": "BETA\n\tGAMMA"})
+	if err != nil {
+		t.Fatalf("whitespace-only mismatch should be auto-applied, got: %v", err)
 	}
-	msg := err.Error()
-	if !strings.Contains(msg, "near-match") || !strings.Contains(msg, "line 2") {
-		t.Fatalf("error should point at the near-match line: %v", err)
+	if !strings.Contains(out, "line 2") {
+		t.Fatalf("result should mention the applied line: %q", out)
 	}
-	if !strings.Contains(msg, "\t\tbeta") {
-		t.Fatalf("error should contain the verbatim file text: %q", msg)
+	got, _ := os.ReadFile(p)
+	if string(got) != "alpha\nBETA\n\tGAMMA\n" {
+		t.Fatalf("content = %q", got)
 	}
 }
 
@@ -74,17 +75,33 @@ func TestFSEditNearMatchGofmtAlignment(t *testing.T) {
 	p := filepath.Join(d.Cfg.WorkspaceDir, "gofmt.go")
 	// gofmt-aligned struct fields: internal runs of spaces differ from old_text
 	os.WriteFile(p, []byte("type Email struct {\n\tID        int64  `json:\"id\"`\n\tAutomated bool   `json:\"-\"`\n\tCreatedAt string `json:\"created_at\"`\n}\n"), 0o644)
-	// old_text written with single spaces where the file has alignment padding
-	_, err := callFilesTool(t, reg, "fs_edit", map[string]any{"path": p, "old_text": "Automated bool `json:\"-\"`\nCreatedAt string `json:\"created_at\"`", "new_text": "x"})
-	if err == nil {
-		t.Fatal("expected a near-match error for alignment mismatch")
+	// old_text written with single spaces where the file has alignment padding:
+	// auto-applied at the verbatim aligned text
+	out, err := callFilesTool(t, reg, "fs_edit", map[string]any{"path": p, "old_text": "Automated bool `json:\"-\"`\nCreatedAt string `json:\"created_at\"`", "new_text": "Automated bool   `json:\"-\"`\nCreatedAt string `json:\"created_at\"`\nSubject   string `json:\"subject\"`"})
+	if err != nil {
+		t.Fatalf("alignment-only mismatch should be auto-applied, got: %v", err)
 	}
-	msg := err.Error()
-	if !strings.Contains(msg, "near-match") || !strings.Contains(msg, "line 3") {
-		t.Fatalf("error should point at the aligned near-match: %v", msg)
+	if !strings.Contains(out, "line 3") {
+		t.Fatalf("result should mention the applied line: %q", out)
 	}
-	if !strings.Contains(msg, "Automated bool   `json:\"-\"`") {
-		t.Fatalf("error should contain the verbatim aligned text: %q", msg)
+	got, _ := os.ReadFile(p)
+	if !strings.Contains(string(got), "Subject   string `json:\"subject\"`") {
+		t.Fatalf("edit not applied: %q", got)
+	}
+	if !strings.Contains(string(got), "Automated bool   `json:\"-\"`") {
+		t.Fatalf("file alignment must be preserved: %q", got)
+	}
+}
+
+func TestFSEditNearMatchAmbiguousStillErrors(t *testing.T) {
+	d, reg := filesTestDeps(t)
+	os.MkdirAll(d.Cfg.WorkspaceDir, 0o755)
+	p := filepath.Join(d.Cfg.WorkspaceDir, "ambig.txt")
+	// the verbatim passage appears twice: auto-apply would be a guess
+	os.WriteFile(p, []byte("x\n\tfoo\ny\n  foo\nz\n"), 0o644)
+	_, err := callFilesTool(t, reg, "fs_edit", map[string]any{"path": p, "old_text": "foo", "new_text": "bar"})
+	if err == nil || !strings.Contains(err.Error(), "appears 2 times") {
+		t.Fatalf("ambiguous whitespace-only match must still error, got: %v", err)
 	}
 }
 

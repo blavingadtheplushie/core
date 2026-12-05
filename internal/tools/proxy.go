@@ -24,13 +24,21 @@ func registerProxy(d *Deps) {
 		}
 		return nil
 	}
+	// status is read-only diagnostics (key prefixes only): admins, the web
+	// dashboard and the agent's own self-review runs may read it.
+	status := func(rc *core.RunContext) error {
+		if rc != nil && !rc.CanManageAccess() && !rc.IsSelf() {
+			return errProxyAdmin
+		}
+		return nil
+	}
 
 	d.Reg.Add(&core.Tool{
 		Name: "llm_proxy_status", Category: "llm", Emoji: "🔀",
 		Description: "Shows the LLM proxy (OpenAI/Anthropic-compatible gateway with fallback): listen address, upstreams in priority order with health/cooldown, model aliases, API keys (prefix only) and usage over the last 24 h.",
 		Params:      core.Obj(map[string]any{"hours": core.Int("Usage window in hours (default 24).")}),
 		Handler: func(ctx context.Context, rc *core.RunContext, args json.RawMessage) (string, error) {
-			if err := admin(rc); err != nil {
+			if err := status(rc); err != nil {
 				return "", err
 			}
 			var a struct{ Hours int }

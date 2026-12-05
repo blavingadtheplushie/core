@@ -231,8 +231,24 @@ func registerFiles(d *Deps) {
 				return "", errors.New("old_text is empty")
 			}
 			if n == 0 {
-				if line, verbatim, ok := fuzzyLocate(s, a.OldText); ok {
-					return "", fmt.Errorf("old_text not found, but a near-match with different whitespace is at line %d. The file actually contains:\n%sRetry with old_text copied exactly from the passage above.", line, verbatim)
+				if line, verbatim, ok := fuzzyReplace(s, a.OldText); ok {
+					// Whitespace-only mismatch (indentation, gofmt alignment):
+					// the passage is unambiguous, so apply the edit directly at
+					// the file's verbatim text instead of bouncing the error
+					// back (the model often rewrites the same wrong whitespace
+					// instead of copying the hint, looping 4+ times).
+					if a.ReplaceAll {
+						return "", fmt.Errorf("old_text not found; near-match at line %d is whitespace-only. replace_all needs the exact text — copy it verbatim from:\n%s", line, verbatimAt(s, line, a.OldText))
+					}
+					if strings.Count(s, verbatim) > 1 {
+						return "", fmt.Errorf("old_text not found; near-match at line %d is whitespace-only but its verbatim text appears %d times — add context to make it unique or copy it exactly from:\n%s", line, strings.Count(s, verbatim), verbatimAt(s, line, a.OldText))
+					}
+					s = strings.Replace(s, verbatim, a.NewText, 1)
+					if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+						return "", err
+					}
+					d.hackatimeBeat(p, strings.Count(s, "\n")+1)
+					return fmt.Sprintf("%s edited at line %d (old_text differed only in whitespace; applied at the file's verbatim text).", p, line), nil
 				}
 				return "", errors.New("old_text not found (no near-match even ignoring whitespace) — the passage is NOT in the file: do NOT retry the same call. fs_read the region and write old_text exactly as shown (watch gofmt alignment: struct fields are padded with spaces)")
 			}
@@ -398,9 +414,17 @@ func occurrenceLines(s, sub string) string {
 
 // fuzzyLocate looks for old in s ignoring per-line whitespace differences
 // (the usual fs_edit failure: indentation copied from a misread display).
-// It returns the 1-based line of the match and the verbatim file text around
+// It returns the 1-based line of the match, the verbatim file text around
 // it, in fs_read's format, so the caller can copy the exact passage.
 func fuzzyLocate(s, old string) (line int, verbatim string, ok bool) {
+	line, _, ok = fuzzyReplace(s, old)
+	return line, verbatimAt(s, line, old), ok
+}
+
+// fuzzyReplace finds old in s ignoring per-line whitespace differences and
+// returns the 1-based start line plus the verbatim file passage that
+// corresponds to old (whitespace exactly as in the file).
+func fuzzyReplace(s, old string) (line int, verbatim string, ok bool) {
 	// Collapse ALL whitespace runs (not just line edges): gofmt aligns struct
 	// fields ("Automated bool   `json:\"-\"`") and the model often writes
 	// old_text with single spaces (or the desired alignment), which must
@@ -433,18 +457,26 @@ func fuzzyLocate(s, old string) (line int, verbatim string, ok bool) {
 		if !match {
 			continue
 		}
-		start, end := i, i+len(tLines)
-		if start > 0 {
-			start--
-		}
-		if end < len(fileLines) {
-			end++
-		}
-		var b strings.Builder
-		for k := start; k < end; k++ {
-			fmt.Fprintf(&b, "%5d│ %s\n", k+1, fileLines[k])
-		}
-		return i + 1, b.String(), true
+		return i + 1, strings.Join(fileLines[i:i+len(tLines)], "\n"), true
 	}
 	return 0, "", false
+}
+
+// verbatimAt renders the passage at the given 1-based line (plus one line of
+// context on each side) in fs_read's format, for error messages.
+func verbatimAt(s string, line int, old string) string {
+	fileLines := strings.Split(s, "\n")
+	n := strings.Count(old, "\n") + 1
+	start, end := line-1, line-1+n
+	if start > 0 {
+		start--
+	}
+	if end < len(fileLines) {
+		end++
+	}
+	var b strings.Builder
+	for k := start; k < end; k++ {
+		fmt.Fprintf(&b, "%5d│ %s\n", k+1, fileLines[k])
+	}
+	return b.String()
 }

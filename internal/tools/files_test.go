@@ -116,6 +116,27 @@ func TestFSEditNoMatch(t *testing.T) {
 	}
 }
 
+func TestFSEditNoMatchShowsClosestPassage(t *testing.T) {
+	d, reg := filesTestDeps(t)
+	os.MkdirAll(d.Cfg.WorkspaceDir, 0o755)
+	p := filepath.Join(d.Cfg.WorkspaceDir, "halluc.txt")
+	// hallucinated anchor: real signature, invented body — the closest
+	// passage must point at the real function so the model knows where
+	// to fs_read
+	os.WriteFile(p, []byte("package main\n\nfunc CanManageAccess() bool {\n\treturn isAdmin\n}\n\nfunc Other() {\n\treturn\n}\n"), 0o644)
+	_, err := callFilesTool(t, reg, "fs_edit", map[string]any{"path": p, "old_text": "func CanManageAccess() bool {\n\treturn rc.Profile.IsAdmin()\n}", "new_text": "func CanManageAccess() bool {\n\treturn false\n}"})
+	if err == nil {
+		t.Fatalf("expected not-found error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "closest passage (line 3") {
+		t.Fatalf("error should show the closest passage with its line: %v", msg)
+	}
+	if !strings.Contains(msg, "return isAdmin") {
+		t.Fatalf("closest passage should contain the real body: %v", msg)
+	}
+}
+
 func TestFSEditMultipleLinesListed(t *testing.T) {
 	d, reg := filesTestDeps(t)
 	os.MkdirAll(d.Cfg.WorkspaceDir, 0o755)

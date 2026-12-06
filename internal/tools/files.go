@@ -250,6 +250,9 @@ func registerFiles(d *Deps) {
 					d.hackatimeBeat(p, strings.Count(s, "\n")+1)
 					return fmt.Sprintf("%s edited at line %d (old_text differed only in whitespace; applied at the file's verbatim text).", p, line), nil
 				}
+				if hint := closestPassage(s, a.OldText); hint != "" {
+					return "", fmt.Errorf("old_text not found (no near-match even ignoring whitespace) — the passage is NOT in the file: do NOT retry the same call. fs_read the region and write old_text exactly as shown (watch gofmt alignment: struct fields are padded with spaces). %s", hint)
+				}
 				return "", errors.New("old_text not found (no near-match even ignoring whitespace) — the passage is NOT in the file: do NOT retry the same call. fs_read the region and write old_text exactly as shown (watch gofmt alignment: struct fields are padded with spaces)")
 			}
 			if n > 1 && !a.ReplaceAll {
@@ -460,6 +463,67 @@ func fuzzyReplace(s, old string) (line int, verbatim string, ok bool) {
 		return i + 1, strings.Join(fileLines[i:i+len(tLines)], "\n"), true
 	}
 	return 0, "", false
+}
+
+// closestPassage finds the region of s most similar to old (same number of
+// lines) and renders it in fs_read's format with its 1-based line number.
+// It is used when old_text is NOT in the file at all (hallucinated anchor):
+// the anchor is usually partially real (real function signature, invented
+// body), so showing the closest region tells the model exactly where to
+// fs_read instead of guessing.
+func closestPassage(s, old string) string {
+	fileLines := strings.Split(s, "\n")
+	tLines := strings.Split(old, "\n")
+	if len(tLines) == 0 || len(fileLines) < len(tLines) {
+		return ""
+	}
+	norm := func(t string) string { return strings.Join(strings.Fields(t), " ") }
+	tNorm := make([]string, len(tLines))
+	for i, l := range tLines {
+		tNorm[i] = norm(l)
+	}
+	best, bestScore := 0, -1.0
+	for i := 0; i+len(tLines) <= len(fileLines); i++ {
+		score := 0.0
+		for j, tl := range tNorm {
+			score += wordSimilarity(norm(fileLines[i+j]), tl)
+		}
+		if score > bestScore {
+			best, bestScore = i, score
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "closest passage (line %d, similarity %.0f%%):\n", best+1, 100*bestScore/float64(len(tNorm)))
+	for k := best; k < best+len(tLines); k++ {
+		fmt.Fprintf(&b, "%5d│ %s\n", k+1, fileLines[k])
+	}
+	return b.String()
+}
+
+// wordSimilarity scores two normalized lines between 0 and 1: the fraction
+// of the target's words that appear in the line (order-insensitive, cheap).
+func wordSimilarity(line, target string) float64 {
+	if target == "" {
+		return 1
+	}
+	if line == target {
+		return 1
+	}
+	words := strings.Fields(target)
+	if len(words) == 0 {
+		return 1
+	}
+	have := make(map[string]bool)
+	for _, w := range strings.Fields(line) {
+		have[w] = true
+	}
+	hit := 0
+	for _, w := range words {
+		if have[w] {
+			hit++
+		}
+	}
+	return float64(hit) / float64(len(words))
 }
 
 // verbatimAt renders the passage at the given 1-based line (plus one line of

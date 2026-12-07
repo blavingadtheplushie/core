@@ -19,6 +19,10 @@ func TestNext(t *testing.T) {
 	if err != nil || at.Hour() != 14 || at.Location() != loc {
 		t.Errorf("one-shot parse: %v %v", at, err)
 	}
+	at, err = Next("", "2026-12-29T10:00:00", from, loc)
+	if err != nil || at.Hour() != 10 || at.Location() != loc {
+		t.Errorf("one-shot parse with seconds: %v %v", at, err)
+	}
 	if _, err := Next("not a cron", "", from, loc); err == nil {
 		t.Error("invalid cron accepted")
 	}

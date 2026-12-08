@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -266,7 +267,20 @@ func registerWeb(d *Deps) {
 			if a.Body != "" && req.Header.Get("Content-Type") == "" && json.Valid([]byte(a.Body)) {
 				req.Header.Set("Content-Type", "application/json")
 			}
-			resp, err := httpClient.Do(req)
+			// DNS failures are transient (resolver blips) and the request
+			// never left the machine, so a retry is safe for any method.
+			var resp *http.Response
+			for attempt := 0; ; attempt++ {
+				resp, err = httpClient.Do(req)
+				if err == nil || attempt >= 2 || !isDNSError(err) {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-time.After(time.Duration(attempt+1) * 500 * time.Millisecond):
+				}
+			}
 			if err != nil {
 				return "", err
 			}
@@ -281,6 +295,16 @@ func registerWeb(d *Deps) {
 			return Clip(fmt.Sprintf("HTTP %d\n%s\n%s", resp.StatusCode, hdr.String(), string(data)), 0), nil
 		},
 	})
+}
+
+// isDNSError reports whether err is a name-resolution failure (the request
+// never left the machine, so retrying is side-effect free).
+func isDNSError(err error) bool {
+	var dnsErr *net.OpError
+	if errors.As(err, &dnsErr) && dnsErr.Op == "dial" && strings.Contains(dnsErr.Err.Error(), "no such host") {
+		return true
+	}
+	return strings.Contains(err.Error(), "no such host") || strings.Contains(err.Error(), "lookup ")
 }
 
 func directFetch(ctx context.Context, u string, max int) (string, error) {

@@ -108,8 +108,9 @@ func registerProxy(d *Deps) {
 				return "", err
 			}
 			var a struct {
-				Action, Name, Style, KeyRef string
-				BaseURL                      string `json:"base_url"`
+				Action, Name, Style string
+				KeyRef              string `json:"key_ref"`
+				BaseURL             string `json:"base_url"`
 				Priority                     *int
 				Enabled                      *bool
 				Models                       []string

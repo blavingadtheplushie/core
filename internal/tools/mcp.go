@@ -204,11 +204,28 @@ func (d *Deps) registerMCPTool() {
 				RedirectURL                                         string         `json:"redirect_url"`
 				TokenRef                                            string         `json:"token_ref"`
 				ClientID                                            string         `json:"client_id"`
-				Arguments                                           map[string]any `json:"arguments"`
-				MaxChars                                            int            `json:"max_chars"`
+				Arguments                                           json.RawMessage `json:"arguments"`
+				MaxChars                                            int             `json:"max_chars"`
 			}](args)
 			if err != nil {
 				return "", err
+			}
+			// Models occasionally send arguments as a stringified JSON object
+			// (the schema says object): accept both shapes.
+			var callArgs map[string]any
+			if len(a.Arguments) > 0 {
+				raw := strings.TrimSpace(string(a.Arguments))
+				if strings.HasPrefix(raw, `"`) {
+					var inner string
+					if json.Unmarshal([]byte(raw), &inner) == nil {
+						raw = inner
+					}
+				}
+				if raw != "" && raw != "null" {
+					if err := json.Unmarshal([]byte(raw), &callArgs); err != nil {
+						return "", fmt.Errorf("arguments must be a JSON object (or a stringified one), not %s", textutil.Short(raw, 60))
+					}
+				}
 			}
 			if a.MaxChars <= 0 {
 				a.MaxChars = 15000
@@ -291,7 +308,7 @@ func (d *Deps) registerMCPTool() {
 				if a.Tool == "" {
 					return "", errors.New("tool is required (use action=list)")
 				}
-				out, isErr, err := c.Call(ctx, s, a.Tool, a.Arguments)
+				out, isErr, err := c.Call(ctx, s, a.Tool, callArgs)
 				if err != nil {
 					return "", err
 				}

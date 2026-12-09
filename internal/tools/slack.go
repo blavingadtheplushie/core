@@ -168,23 +168,40 @@ func registerSlack(d *Deps) {
 
 	d.Reg.Add(&core.Tool{
 		Name: "slack_read_thread", Category: "slack", Emoji: "🧵", Available: ok,
-		Description: "Reads all replies in a Slack thread.",
+		Description: "Reads all replies in a Slack thread (paginates past Slack's 200-per-page cap; use limit to cap very long threads).",
 		Params: core.Obj(map[string]any{
 			"channel":   core.Str("Channel ID or #name."),
 			"thread_ts": core.Str("Timestamp of the parent message."),
+			"limit":     core.Int("Max replies to read (default 1000, 0 = all pages)."),
 		}, "channel", "thread_ts"),
 		Handler: func(ctx context.Context, rc *core.RunContext, args json.RawMessage) (string, error) {
 			a, _ := core.Parse[struct {
 				Channel  string `json:"channel"`
 				ThreadTS string `json:"thread_ts"`
+				Limit    int    `json:"limit"`
 			}](args)
 			ch, err := d.resolveChannel(ctx, a.Channel)
 			if err != nil {
 				return "", err
 			}
-			msgs, _, _, err := d.Slack.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: ch, Timestamp: a.ThreadTS, Limit: 200})
-			if err != nil {
-				return "", accessHint(err)
+			if a.Limit == 0 {
+				a.Limit = 1000
+			}
+			var msgs []slack.Message
+			cursor := ""
+			for {
+				page, hasMore, next, err := d.Slack.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: ch, Timestamp: a.ThreadTS, Limit: 200, Cursor: cursor})
+				if err != nil {
+					return "", accessHint(err)
+				}
+				msgs = append(msgs, page...)
+				if !hasMore || next == "" || (a.Limit > 0 && len(msgs) >= a.Limit) {
+					break
+				}
+				cursor = next
+			}
+			if a.Limit > 0 && len(msgs) > a.Limit {
+				msgs = msgs[:a.Limit]
 			}
 			return Clip(d.formatMessages(ctx, msgs), 0), nil
 		},

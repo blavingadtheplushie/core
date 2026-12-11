@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"blavingad/internal/store"
 )
@@ -94,6 +95,43 @@ func TestFallbackStreamAndAuth(t *testing.T) {
 	must(p.RevokeKey("test", false))
 	if r := post(key); r.StatusCode != 401 {
 		t.Fatalf("revoked key works: %d", r.StatusCode)
+	}
+}
+
+func TestAuthErrorLongCooldown(t *testing.T) {
+	p := newTestProxy(t)
+	var hits int
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(403)
+		io.WriteString(w, `{"error":{"message":"Model x is not available for API key with scope vibe","type":"api_key_scope_not_allowed"}}`)
+	}))
+	defer up.Close()
+	if err := p.SaveUpstream(Upstream{Name: "scoped", Style: "openai", BaseURL: up.URL, Priority: 1, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	_, key, _ := p.CreateKey("k", "", nil)
+	post := func() {
+		req, _ := http.NewRequest("POST", httptest.NewServer(p.Handler()).URL+"/v1/chat/completions", strings.NewReader(`{"model":"x"}`))
+		req.Header.Set("Authorization", "Bearer "+key)
+		http.DefaultClient.Do(req)
+	}
+	post()
+	if hits != 1 {
+		t.Fatalf("hits %d", hits)
+	}
+	if !p.isDown("scoped") {
+		t.Fatal("403 upstream not cooling down")
+	}
+	p.mu.Lock()
+	left := time.Until(p.downTo["scoped"])
+	p.mu.Unlock()
+	if left < 30*time.Minute {
+		t.Fatalf("403 cooldown too short: %s", left)
+	}
+	post()
+	if hits != 1 {
+		t.Fatalf("403 upstream retried during cooldown (hits=%d)", hits)
 	}
 }
 

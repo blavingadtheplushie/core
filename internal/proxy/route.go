@@ -36,6 +36,9 @@ func (p *Proxy) candidates(style, model string) []candidate {
 		}
 		c := candidate{up: u, model: real}
 		if p.isDown(u.Name) {
+			if p.authDown(u.Name) {
+				continue // bad key / model not allowed: retrying cannot help
+			}
 			down = append(down, c)
 		} else {
 			up = append(up, c)

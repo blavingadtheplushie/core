@@ -133,7 +133,13 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, style, path string
 			resp.Body.Close()
 			if retryable(resp.StatusCode, b) {
 				why := fmt.Sprintf("HTTP %d: %s", resp.StatusCode, textutil.Trunc(string(b), 200))
-				p.markDown(c.up.Name, why)
+				// 401/403 mean a bad key or a model the key may not use:
+				// retrying every 2 minutes just burns requests and log lines.
+				cool := p.Cooldown
+				if resp.StatusCode == 401 || resp.StatusCode == 403 {
+					cool = p.AuthCooldown
+				}
+				p.markDownFor(c.up.Name, why, cool)
 				p.logUsage(key.ID, c.up.Name, c.model, resp.StatusCode, stream, start, usage{}, why)
 				slog.Warn("llm proxy fallback", "upstream", c.up.Name, "status", resp.StatusCode)
 				lastStatus, lastBody = resp.StatusCode, b

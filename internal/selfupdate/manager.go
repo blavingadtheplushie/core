@@ -231,6 +231,13 @@ func (m *Manager) Build(ctx context.Context, runTests bool) (string, string, err
 	if err := step("go mod tidy", "go", "mod", "tidy"); err != nil {
 		return "", log.String(), err
 	}
+	// Formatting hint, not a gate: several files of the tree are not
+	// gofmt-clean, so failing here would block every upgrade. An edit that
+	// dropped or mangled an import block is still caught right below by
+	// go vet, which names the file and line.
+	if out, err := run(ctx, m.cfg.SourceDir, []string{"CGO_ENABLED=0"}, "gofmt", "-l", "."); err == nil && strings.TrimSpace(out) != "" {
+		log.WriteString("$ gofmt -l .\n" + out + "(not gofmt-clean: cosmetic, run `gofmt -w <file>` on the files you touched)\n")
+	}
 	if err := step("go vet", "go", "vet", "./..."); err != nil {
 		return "", log.String(), err
 	}

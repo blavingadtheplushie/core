@@ -3,9 +3,11 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"blavingad/internal/config"
@@ -145,5 +147,51 @@ func TestFSEditMultipleLinesListed(t *testing.T) {
 	_, err := callFilesTool(t, reg, "fs_edit", map[string]any{"path": p, "old_text": "foo", "new_text": "bar"})
 	if err == nil || !strings.Contains(err.Error(), "lines 2, 4") {
 		t.Fatalf("error should list lines 2, 4: %v", err)
+	}
+}
+
+// Parallel tool calls on one file must not race: each fs_edit does
+// read → modify → write, so without the per-path lock one call reads the
+// file while another is mid-write (truncated, or missing the other's edit).
+func TestFSEditParallelSameFile(t *testing.T) {
+	d, reg := filesTestDeps(t)
+	os.MkdirAll(d.Cfg.WorkspaceDir, 0o755)
+	p := filepath.Join(d.Cfg.WorkspaceDir, "race.txt")
+	var b strings.Builder
+	for i := 0; i < 200; i++ {
+		fmt.Fprintf(&b, "line%03d\n", i)
+	}
+	os.WriteFile(p, []byte(b.String()), 0o644)
+
+	const n = 40
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = callFilesTool(t, reg, "fs_edit", map[string]any{
+				"path":     p,
+				"old_text": fmt.Sprintf("line%03d", i),
+				"new_text": fmt.Sprintf("EDIT%03d", i),
+			})
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("edit %d failed: %v", i, err)
+		}
+	}
+	got, _ := os.ReadFile(p)
+	for i := 0; i < n; i++ {
+		if !strings.Contains(string(got), fmt.Sprintf("EDIT%03d\n", i)) {
+			t.Fatalf("edit %d was lost (parallel edits overwrote each other)", i)
+		}
+	}
+	for i := 0; i < n; i++ {
+		if strings.Contains(string(got), fmt.Sprintf("line%03d\n", i)) {
+			t.Fatalf("edit %d was lost (parallel edits overwrote each other)", i)
+		}
 	}
 }

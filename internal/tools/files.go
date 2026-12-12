@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"blavingad/internal/core"
@@ -38,6 +40,22 @@ var safeSub = map[string]map[string]bool{
 }
 
 var shellMeta = regexp.MustCompile("[;&|><`$(){}]|\\bsudo\\b")
+
+// fileLocks serialises read-modify-write cycles per path. Tool calls that need
+// no approval run in parallel, and two fs_edit calls on the same file used to
+// race: one read the file while the other was mid os.WriteFile (truncate then
+// write), saw it empty and reported "similarity 0%", or silently overwrote the
+// other's edit.
+var fileLocks [64]sync.Mutex
+
+// lockPath locks the stripe for p and returns the unlock function.
+func lockPath(p string) func() {
+	h := fnv.New32a()
+	h.Write([]byte(p))
+	mu := &fileLocks[h.Sum32()%uint32(len(fileLocks))]
+	mu.Lock()
+	return mu.Unlock
+}
 
 // readOnlyCommand recognises a conservative set of commands that cannot
 // change anything, so they skip the approval prompt.
@@ -137,16 +155,20 @@ func registerFiles(d *Deps) {
 				Path          string
 				Offset, Limit int
 			}](args)
-			p, err := d.resolvePath(a.Path)
-			if err != nil {
-				return "", err
-			}
-			f, err := os.Open(p)
-			if err != nil {
-				return "", err
-			}
-			defer f.Close()
-			if a.Offset < 1 {
+		p, err := d.resolvePath(a.Path)
+		if err != nil {
+			return "", err
+		}
+		// fs_read: take the same per-path lock as the writers, so a reader
+		// never sees a file truncated by a concurrent fs_edit / fs_write.
+		unlock := lockPath(p)
+		defer unlock()
+		f, err := os.Open(p)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		if a.Offset < 1 {
 				a.Offset = 1
 			}
 			if a.Limit <= 0 {
@@ -191,8 +213,10 @@ func registerFiles(d *Deps) {
 			if err != nil {
 				return "", err
 			}
-			os.MkdirAll(filepath.Dir(p), 0o755)
-			if err := os.WriteFile(p, []byte(a.Content), 0o644); err != nil {
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		unlock := lockPath(p)
+		defer unlock()
+		if err := os.WriteFile(p, []byte(a.Content), 0o644); err != nil {
 				return "", err
 			}
 			d.hackatimeBeat(p, strings.Count(a.Content, "\n")+1)
@@ -219,14 +243,16 @@ func registerFiles(d *Deps) {
 			}](args)
 			p, err := d.resolvePath(a.Path)
 			if err != nil {
-				return "", err
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				return "", err
-			}
-			s := string(data)
-			n := strings.Count(s, a.OldText)
+			return "", err
+		}
+		unlock := lockPath(p)
+		defer unlock()
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return "", err
+		}
+		s := string(data)
+		n := strings.Count(s, a.OldText)
 			if a.OldText == "" {
 				return "", errors.New("old_text is empty")
 			}

@@ -238,6 +238,23 @@ func (m *Manager) Build(ctx context.Context, runTests bool) (string, string, err
 	if out, err := run(ctx, m.cfg.SourceDir, []string{"CGO_ENABLED=0"}, "gofmt", "-l", "."); err == nil && strings.TrimSpace(out) != "" {
 		log.WriteString("$ gofmt -l .\n" + out + "(not gofmt-clean: cosmetic, run `gofmt -w <file>` on the files you touched)\n")
 	}
+	// Missing imports are the most common self-edit compile error (a new
+	// package used in the body, its import line forgotten: 4 of the last
+	// 8 failed builds). goimports fixes exactly that, and only that, when
+	// the file parses: it never touches code outside the import block.
+	// Run it on the files changed since HEAD, before vet/build, and report
+	// what it did.
+	if names, err := m.git(ctx, "diff", "--name-only", "HEAD"); err == nil {
+		for _, f := range strings.Fields(names) {
+			if !strings.HasSuffix(f, ".go") {
+				continue
+			}
+			path := filepath.Join(m.cfg.SourceDir, f)
+			if out, err := run(ctx, m.cfg.SourceDir, []string{"CGO_ENABLED=0"}, "goimports", "-w", path); err == nil && out != "" {
+				log.WriteString("$ goimports -w " + f + "\n" + out + "\n")
+			}
+		}
+	}
 	if err := step("go vet", "go", "vet", "./..."); err != nil {
 		return "", log.String(), err
 	}

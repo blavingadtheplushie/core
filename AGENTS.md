@@ -14,7 +14,9 @@ working on the repo. `README.md` is for people deploying it.
    of an upgrade, the supervisor rolls back, but don't rely on that.
 2. **Small, tested changes.** Before `self_upgrade`: `self_build` must pass
    (`go mod tidy`, `go vet`, `go build`, `go test ./...`, smoke test `blavingad version`).
-   Add or extend a test when you fix a bug.
+   Add or extend a test when you fix a bug. `self_build` runs `goimports -w` on
+   the `.go` files you changed (missing/unused imports are fixed automatically,
+   nothing else is touched); a package that is not in `go.mod` still fails `go vet`.
 3. **Every migration is append-only.** `internal/store/schema.go` holds an
    ordered `migrations` slice tracked by `PRAGMA user_version`. Never edit a
    shipped migration: append a new one (`ALTER TABLE … ADD COLUMN`, new tables).

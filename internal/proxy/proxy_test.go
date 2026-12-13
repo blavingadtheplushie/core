@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -95,6 +96,47 @@ func TestFallbackStreamAndAuth(t *testing.T) {
 	must(p.RevokeKey("test", false))
 	if r := post(key); r.StatusCode != 401 {
 		t.Fatalf("revoked key works: %d", r.StatusCode)
+	}
+}
+
+func TestModelsListPricing(t *testing.T) {
+	p := newTestProxy(t)
+	must := func(err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(p.SaveUpstream(Upstream{Name: "mistral", Style: "openai", BaseURL: "https://a/v1", Models: []string{"zai-glm-5-3"}, Enabled: true}))
+	must(p.SetPrice("zai-glm-5-3", Price{Input: 1.40, Cached: 0.14, Output: 4.40, Source: "docs.mistral.ai/inference/pricing"}))
+	_, key, err := p.CreateKey("test", "U1", nil)
+	must(err)
+
+	srv := httptest.NewServer(p.Handler())
+	defer srv.Close()
+	req, _ := http.NewRequest("GET", srv.URL+"/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := http.DefaultClient.Do(req)
+	must(err)
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		t.Fatalf("got %d %s", resp.StatusCode, body)
+	}
+	var out struct {
+		Data []struct {
+			ID      string `json:"id"`
+			Pricing *struct {
+				Input  float64 `json:"input"`
+				Cached float64 `json:"cached"`
+				Output float64 `json:"output"`
+			} `json:"pricing"`
+		} `json:"data"`
+	}
+	must(json.Unmarshal(body, &out))
+	if len(out.Data) != 1 || out.Data[0].ID != "zai-glm-5-3" || out.Data[0].Pricing == nil {
+		t.Fatalf("models: %s", body)
+	}
+	if pr := out.Data[0].Pricing; pr.Input != 1.40 || pr.Cached != 0.14 || pr.Output != 4.40 {
+		t.Fatalf("pricing %+v", pr)
 	}
 }
 

@@ -80,6 +80,9 @@ func Obj(props map[string]any, required ...string) map[string]any {
 
 func Str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 func Int(desc string) map[string]any { return map[string]any{"type": "integer", "description": desc} }
+func Float(desc string) map[string]any {
+	return map[string]any{"type": "number", "description": desc}
+}
 func Bool(desc string) map[string]any {
 	return map[string]any{"type": "boolean", "description": desc}
 }

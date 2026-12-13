@@ -251,3 +251,47 @@ func (p *Proxy) Aliases() []string {
 	sort.Strings(out)
 	return out
 }
+
+// Price is what one model costs per million tokens (USD).
+type Price struct {
+	Input  float64 `json:"input"`
+	Cached float64 `json:"cached"`
+	Output float64 `json:"output"`
+	Source string  `json:"source,omitempty"`
+}
+
+// Prices lists the known prices, by model name.
+func (p *Proxy) Prices() map[string]Price {
+	rows, err := p.st.DB.Query(`SELECT model, input, cached, output, source FROM llm_model_prices`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := map[string]Price{}
+	for rows.Next() {
+		var m string
+		var pr Price
+		if rows.Scan(&m, &pr.Input, &pr.Cached, &pr.Output, &pr.Source) == nil {
+			out[m] = pr
+		}
+	}
+	return out
+}
+
+// SetPrice records the price of one model (USD per million tokens).
+func (p *Proxy) SetPrice(model string, pr Price) error {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return errors.New("model is required")
+	}
+	_, err := p.st.DB.Exec(`INSERT INTO llm_model_prices(model, input, cached, output, source, updated_at) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(model) DO UPDATE SET input=excluded.input, cached=excluded.cached, output=excluded.output, source=excluded.source, updated_at=excluded.updated_at`,
+		model, pr.Input, pr.Cached, pr.Output, strings.TrimSpace(pr.Source), store.Now())
+	return err
+}
+
+// DeletePrice forgets the price of one model.
+func (p *Proxy) DeletePrice(model string) error {
+	_, err := p.st.DB.Exec(`DELETE FROM llm_model_prices WHERE model = ?`, model)
+	return err
+}

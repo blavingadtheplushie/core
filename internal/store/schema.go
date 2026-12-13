@@ -407,4 +407,16 @@ ALTER TABLE custom_tools ADD COLUMN secrets TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE emails ADD COLUMN fingerprint TEXT;
 CREATE INDEX emails_fingerprint ON emails(fingerprint);
 `,
+	// 9 — model pricing: what GET /v1/models advertises (USD per million
+	// tokens: input, cached input, output). Empty = unknown.
+	`
+CREATE TABLE llm_model_prices (
+  model TEXT PRIMARY KEY,
+  input REAL NOT NULL DEFAULT 0,
+  cached REAL NOT NULL DEFAULT 0,
+  output REAL NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+`,
 }

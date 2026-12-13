@@ -66,10 +66,24 @@ func (p *Proxy) models(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	prices := p.Prices()
 	var data []map[string]any
 	for _, a := range p.Aliases() {
 		if len(k.Models) == 0 || contains(k.Models, a) {
-			data = append(data, map[string]any{"id": a, "object": "model", "owned_by": "blavingad"})
+			m := map[string]any{"id": a, "object": "model", "owned_by": "blavingad"}
+			if pr, ok := prices[a]; ok {
+				m["pricing"] = map[string]any{
+					"currency": "usd",
+					"per":      "1m_tokens",
+					"input":    pr.Input,
+					"cached":   pr.Cached,
+					"output":   pr.Output,
+				}
+				if pr.Source != "" {
+					m["pricing"].(map[string]any)["source"] = pr.Source
+				}
+			}
+			data = append(data, m)
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")

@@ -111,10 +111,10 @@ func registerProxy(d *Deps) {
 				Action, Name, Style string
 				KeyRef              string `json:"key_ref"`
 				BaseURL             string `json:"base_url"`
-				Priority                     *int
-				Enabled                      *bool
-				Models                       []string
-				Headers                      map[string]string
+				Priority            *int
+				Enabled             *bool
+				Models              []string
+				Headers             map[string]string
 			}
 			if err := json.Unmarshal(args, &a); err != nil {
 				return "", err
@@ -184,6 +184,49 @@ func registerProxy(d *Deps) {
 				return "", err
 			}
 			return fmt.Sprintf("%s → %s on %s", a.Alias, a.Model, a.Upstream), nil
+		},
+	})
+
+	d.Reg.Add(&core.Tool{
+		Name: "llm_proxy_price", Category: "llm", Emoji: "🔀",
+		Description: "Sets (action=set) or deletes (action=delete) the advertised price of a model alias, in USD per million tokens, shown to clients in GET /v1/models. Use the provider's official pricing page as the source.",
+		Params: core.Obj(map[string]any{
+			"action": core.Enum("set or delete", "set", "delete"),
+			"model":  core.Str("Public model name (alias)."),
+			"input":  core.Float("USD per 1M input tokens."),
+			"cached": core.Float("USD per 1M cached input tokens."),
+			"output": core.Float("USD per 1M output tokens."),
+			"source": core.Str("Where the price comes from (URL)."),
+		}, "action", "model"),
+		Summarize: func(args json.RawMessage) string {
+			var a struct{ Action, Model string }
+			json.Unmarshal(args, &a)
+			return "llm price " + a.Action + " " + a.Model
+		},
+		Handler: func(ctx context.Context, rc *core.RunContext, args json.RawMessage) (string, error) {
+			if err := admin(rc); err != nil {
+				return "", err
+			}
+			var a struct {
+				Action, Model, Source string
+				Input, Cached, Output float64
+			}
+			if err := json.Unmarshal(args, &a); err != nil {
+				return "", err
+			}
+			if a.Action == "delete" {
+				if err := px.DeletePrice(a.Model); err != nil {
+					return "", err
+				}
+				d.St.Audit(rc.Actor(), "llm_proxy.price.delete", a.Model, nil)
+				return "Deleted price of " + a.Model, nil
+			}
+			pr := proxy.Price{Input: a.Input, Cached: a.Cached, Output: a.Output, Source: a.Source}
+			if err := px.SetPrice(a.Model, pr); err != nil {
+				return "", err
+			}
+			d.St.Audit(rc.Actor(), "llm_proxy.price.set", a.Model, pr)
+			return fmt.Sprintf("%s: $%.4f input / $%.4f cached / $%.4f output per 1M tokens", a.Model, pr.Input, pr.Cached, pr.Output), nil
 		},
 	})
 

@@ -155,20 +155,20 @@ func registerFiles(d *Deps) {
 				Path          string
 				Offset, Limit int
 			}](args)
-		p, err := d.resolvePath(a.Path)
-		if err != nil {
-			return "", err
-		}
-		// fs_read: take the same per-path lock as the writers, so a reader
-		// never sees a file truncated by a concurrent fs_edit / fs_write.
-		unlock := lockPath(p)
-		defer unlock()
-		f, err := os.Open(p)
-		if err != nil {
-			return "", err
-		}
-		defer f.Close()
-		if a.Offset < 1 {
+			p, err := d.resolvePath(a.Path)
+			if err != nil {
+				return "", err
+			}
+			// fs_read: take the same per-path lock as the writers, so a reader
+			// never sees a file truncated by a concurrent fs_edit / fs_write.
+			unlock := lockPath(p)
+			defer unlock()
+			f, err := os.Open(p)
+			if err != nil {
+				return "", err
+			}
+			defer f.Close()
+			if a.Offset < 1 {
 				a.Offset = 1
 			}
 			if a.Limit <= 0 {
@@ -213,10 +213,10 @@ func registerFiles(d *Deps) {
 			if err != nil {
 				return "", err
 			}
-		os.MkdirAll(filepath.Dir(p), 0o755)
-		unlock := lockPath(p)
-		defer unlock()
-		if err := os.WriteFile(p, []byte(a.Content), 0o644); err != nil {
+			os.MkdirAll(filepath.Dir(p), 0o755)
+			unlock := lockPath(p)
+			defer unlock()
+			if err := os.WriteFile(p, []byte(a.Content), 0o644); err != nil {
 				return "", err
 			}
 			d.hackatimeBeat(p, strings.Count(a.Content, "\n")+1)
@@ -235,24 +235,29 @@ func registerFiles(d *Deps) {
 		}, "path", "old_text", "new_text"),
 		Summarize: summarizeField("Editing ", "path", 70),
 		Handler: func(ctx context.Context, rc *core.RunContext, args json.RawMessage) (string, error) {
-			a, _ := core.Parse[struct {
+			a, perr := core.Parse[struct {
 				Path       string `json:"path"`
 				OldText    string `json:"old_text"`
 				NewText    string `json:"new_text"`
 				ReplaceAll bool   `json:"replace_all"`
 			}](args)
+			// A missing path used to resolve to the workspace directory and
+			// fail later with the cryptic "read /workspace: is a directory".
+			if perr != nil || strings.TrimSpace(a.Path) == "" {
+				return "", fmt.Errorf("fs_edit needs a non-empty file path (arguments were probably truncated: %d bytes received). Don't retry the same call: re-send path, old_text and new_text, or use a shell heredoc for a large edit", len(args))
+			}
 			p, err := d.resolvePath(a.Path)
 			if err != nil {
-			return "", err
-		}
-		unlock := lockPath(p)
-		defer unlock()
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return "", err
-		}
-		s := string(data)
-		n := strings.Count(s, a.OldText)
+				return "", err
+			}
+			unlock := lockPath(p)
+			defer unlock()
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return "", err
+			}
+			s := string(data)
+			n := strings.Count(s, a.OldText)
 			if a.OldText == "" {
 				return "", errors.New("old_text is empty")
 			}

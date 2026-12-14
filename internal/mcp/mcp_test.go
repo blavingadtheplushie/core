@@ -87,6 +87,22 @@ func TestOAuthRefreshOn401AndCall(t *testing.T) {
 	}
 }
 
+func TestUnknownToolListsAdvertisedNames(t *testing.T) {
+	srv := fake(t)
+	defer srv.Close()
+	s := Server{Name: "x", URL: srv.URL + "/mcp", Auth: "oauth", Enabled: true}
+	st := &memStore{m: map[string]string{}}
+	st.SaveOAuth(context.Background(), s.OAuthItem(), OAuthState{TokenEndpoint: srv.URL + "/token", ClientID: "c", AccessToken: "fresh", ExpiresAt: time.Now().Unix() + 9999})
+	c := &Client{Store: st, ImgDir: t.TempDir()}
+	if _, err := c.List(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := c.Call(context.Background(), s, "get_figma_skill", nil)
+	if err == nil || !strings.Contains(err.Error(), "not advertised") || !strings.Contains(err.Error(), "Available tools: echo") {
+		t.Fatalf("unknown tool should return the real names locally, got: %v", err)
+	}
+}
+
 func TestPickMessagePlainJSON(t *testing.T) {
 	r, err := pickMessage([]byte(`{"jsonrpc":"2.0","id":3,"result":{"ok":true}}`), 3)
 	if err != nil || string(r) != `{"ok":true}` {

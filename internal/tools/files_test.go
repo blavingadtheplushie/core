@@ -37,6 +37,17 @@ func callFilesTool(t *testing.T, reg *core.Registry, name string, args map[strin
 	return tool.Handler(context.Background(), &core.RunContext{}, raw)
 }
 
+func TestFSEditMissingPathIsActionable(t *testing.T) {
+	_, reg := filesTestDeps(t)
+	_, err := callFilesTool(t, reg, "fs_edit", map[string]any{"old_text": "alpha", "new_text": "beta"})
+	if err == nil || !strings.Contains(err.Error(), "non-empty file path") {
+		t.Fatalf("missing path must be explained before resolvePath, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "is a directory") {
+		t.Fatalf("missing path must not fall back to the workspace directory: %v", err)
+	}
+}
+
 func TestFSEditExact(t *testing.T) {
 	d, reg := filesTestDeps(t)
 	os.MkdirAll(d.Cfg.WorkspaceDir, 0o755)

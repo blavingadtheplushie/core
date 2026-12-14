@@ -72,6 +72,10 @@ type Client struct {
 	ImgDir string
 	mu     sync.Mutex
 	locks  map[string]*sync.Mutex
+	// tools caches the advertised tool names per server for the lifetime of
+	// one mcp tool call. A hallucinated remote name is rejected locally with
+	// the real names instead of burning a remote call on a dead-end error.
+	tools map[string][]string
 }
 
 func (c *Client) lock(name string) *sync.Mutex {
@@ -286,6 +290,23 @@ type Tool struct {
 }
 
 func (c *Client) List(ctx context.Context, s Server) ([]Tool, error) {
+	tools, err := c.list(ctx, s)
+	if err == nil {
+		names := make([]string, 0, len(tools))
+		for _, t := range tools {
+			names = append(names, t.Name)
+		}
+		c.mu.Lock()
+		if c.tools == nil {
+			c.tools = map[string][]string{}
+		}
+		c.tools[s.Name] = names
+		c.mu.Unlock()
+	}
+	return tools, err
+}
+
+func (c *Client) list(ctx context.Context, s Server) ([]Tool, error) {
 	ss, err := c.open(ctx, s)
 	if err != nil {
 		return nil, err
@@ -299,8 +320,50 @@ func (c *Client) List(ctx context.Context, s Server) ([]Tool, error) {
 	return out.Tools, err
 }
 
+// knownTool rejects an invented remote tool name before sending tools/call.
+// A failed lookup never blocks the call: the server remains the source of truth.
+func (c *Client) knownTool(ctx context.Context, s Server, tool string) error {
+	c.mu.Lock()
+	names, cached := c.tools[s.Name]
+	c.mu.Unlock()
+	if !cached {
+		tools, err := c.list(ctx, s)
+		if err != nil {
+			return nil
+		}
+		names = make([]string, 0, len(tools))
+		for _, t := range tools {
+			names = append(names, t.Name)
+		}
+		c.mu.Lock()
+		if c.tools == nil {
+			c.tools = map[string][]string{}
+		}
+		c.tools[s.Name] = names
+		c.mu.Unlock()
+	}
+	for _, name := range names {
+		if name == tool {
+			return nil
+		}
+	}
+	const maxNames = 60
+	shown := names
+	if len(shown) > maxNames {
+		shown = shown[:maxNames]
+	}
+	msg := fmt.Sprintf("remote tool %q is not advertised by MCP server %s; do NOT retry it or invent similar names. Available tools: %s", tool, s.Name, strings.Join(shown, ", "))
+	if len(names) > len(shown) {
+		msg += fmt.Sprintf(" (+%d more; use action=list to see all)", len(names)-len(shown))
+	}
+	return errors.New(msg)
+}
+
 // Call runs a remote tool; images are saved to ImgDir and referenced.
 func (c *Client) Call(ctx context.Context, s Server, tool string, args map[string]any) (string, bool, error) {
+	if err := c.knownTool(ctx, s, tool); err != nil {
+		return "", false, err
+	}
 	ss, err := c.open(ctx, s)
 	if err != nil {
 		return "", false, err

@@ -843,6 +843,7 @@ const STEP_META = {
   thought: ['spark', 'memory', 'Thinking'],
   context: ['history', 'memory', 'Prompt size'],
   route: ['route', 'llm', 'Model router'],
+  loop_guard: ['shield', 'denied', 'Loop guard'],
 };
 
 function parseUsage(step) {
@@ -918,6 +919,10 @@ function stepItem(step, toolsByName) {
   } else if (step.kind === 'access') {
     label = `${esc(title)} · ${esc(step.input)}`;
     text = `Restricted conversation: ${esc(step.output)}`;
+  } else if (step.kind === 'loop_guard') {
+    label = `${esc(title)} · <code>${esc(step.name)}</code>${badge('blocked', 'bad')}`;
+    text = esc(step.output);
+    detail = `<div class="io-label">Repeated arguments</div><div class="pre sm">${esc(prettyJSON(step.input))}</div>`;
   } else {
     label = esc(title);
     const lines = String(step.output || '').split('\n').filter(Boolean);

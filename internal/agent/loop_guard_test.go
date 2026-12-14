@@ -1,0 +1,94 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"blavingad/internal/config"
+	"blavingad/internal/core"
+	"blavingad/internal/llm"
+	"blavingad/internal/memory"
+	"blavingad/internal/store"
+)
+
+func TestRepeatedToolCallCanonicalizesJSON(t *testing.T) {
+	var guard repeatedToolCall
+	calls := []llm.ToolCall{
+		{Function: llm.FunctionCall{Name: "mcp", Arguments: `{"action":"call","arguments":{"x":1,"y":2}}`}},
+		{Function: llm.FunctionCall{Name: "mcp", Arguments: `{ "arguments": { "y": 2, "x": 1 }, "action": "call" }`}},
+		{Function: llm.FunctionCall{Name: "mcp", Arguments: `{"arguments":{"x":1,"y":2},"action":"call"}`}},
+	}
+	for i, call := range calls {
+		if got := guard.observe(call); got != (i == 2) {
+			t.Fatalf("call %d: observe() = %v, want %v", i+1, got, i == 2)
+		}
+	}
+	if guard.observe(llm.ToolCall{Function: llm.FunctionCall{Name: "mcp", Arguments: calls[0].Function.Arguments}}) {
+		t.Fatal("guard should reset after blocking the third call")
+	}
+}
+
+func TestLoopGuardBlocksThirdIdenticalCall(t *testing.T) {
+	var modelCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Messages []llm.Message `json:"messages"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		call := modelCalls.Add(1)
+		msg := map[string]any{"role": "assistant", "content": "The loop was interrupted."}
+		if call <= 3 {
+			msg = map[string]any{"role": "assistant", "content": nil, "tool_calls": []map[string]any{{
+				"id": fmt.Sprintf("call-%d", call), "type": "function",
+				"function": map[string]string{"name": "web_search", "arguments": `{"query":"same query"}`},
+			}}}
+		}
+		if call == 4 {
+			last := body.Messages[len(body.Messages)-1]
+			if last.Role != "tool" || !strings.Contains(last.Content, "third call was NOT executed") {
+				t.Errorf("loop warning missing from model history: %+v", last)
+			}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": msg, "finish_reason": "stop"}}})
+	}))
+	defer srv.Close()
+
+	cfg := &config.Config{AgentName: "TEST", LLMBaseURL: srv.URL, LLMModel: "fake", LLMFastModel: "fake", LLMContextLimit: 100000,
+		WorkspaceDir: t.TempDir(), DataDir: t.TempDir(), Timezone: time.UTC, TZName: "UTC", Language: "English"}
+	st, err := store.Open(cfg.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := core.NewRegistry(st)
+	var executions atomic.Int32
+	reg.Add(&core.Tool{Name: "web_search", Category: "web", Handler: func(context.Context, *core.RunContext, json.RawMessage) (string, error) {
+		executions.Add(1)
+		return "same result", nil
+	}})
+	bus := core.NewBus()
+	access := core.NewAccess(st, nil)
+	r := NewRunner(cfg, st, memory.New(st, nil, ""), llm.New(srv.URL, ""), reg, bus, core.NewApprovals(st, bus, reg), access)
+	res := r.Run(context.Background(), Request{Source: "test", Text: "trigger the loop", NoReflect: true})
+	if res.Status != "done" {
+		t.Fatalf("status %s: %s", res.Status, res.Output)
+	}
+	if got := executions.Load(); got != 2 {
+		t.Fatalf("tool executed %d times, want exactly 2", got)
+	}
+	if got := modelCalls.Load(); got != 4 {
+		t.Fatalf("model called %d times, want 4", got)
+	}
+	if got := st.Count(`SELECT COUNT(*) FROM run_steps WHERE run_id = ? AND kind = 'loop_guard' AND status = 'blocked'`, res.RunID); got != 1 {
+		t.Fatalf("loop_guard steps = %d, want 1", got)
+	}
+}

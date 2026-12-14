@@ -390,6 +390,7 @@ func (r *Runner) Run(parent context.Context, req Request) (res Result) {
 	retries := 0    // consecutive failed / truncated model calls
 	partial := ""   // answer text already written before a max-tokens cut
 	boost := 0      // bigger output budget after a cut
+	var repeat repeatedToolCall
 	for iter := 1; iter <= maxIter; iter++ {
 		if ctx.Err() != nil {
 			runErr = ctx.Err()
@@ -449,6 +450,7 @@ func (r *Runner) Run(parent context.Context, req Request) (res Result) {
 				msgs = append(msgs, llm.Message{Role: "assistant", Content: textutil.FirstNonEmpty(strings.TrimSpace(text), "…")})
 			}
 			msgs = append(msgs, llm.Message{Role: "user", Content: nudge})
+			repeat.reset() // this turn was discarded, not a real tool sequence
 			iter--
 			continue
 		}
@@ -488,6 +490,17 @@ func (r *Runner) Run(parent context.Context, req Request) (res Result) {
 			break
 		}
 		partial, boost = "", 0
+		if len(resp.Message.ToolCalls) == 1 && repeat.observe(resp.Message.ToolCalls[0]) {
+			// The third identical call is NOT executed: repeating a tool with the
+			// exact same arguments cannot produce new information and may repeat
+			// an external side effect. Give the model an explicit way out.
+			tc := resp.Message.ToolCalls[0]
+			warning := fmt.Sprintf("Loop guard: %s was requested three times in a row with the exact same arguments. This third call was NOT executed. Do not repeat it. Read the previous tool result, then choose a different approach: change the arguments or tool, ask the person a targeted question, or explain the blocker and stop.", tc.Function.Name)
+			r.step(res.RunID, "loop_guard", tc.Function.Name, tc.Function.Arguments, warning, "blocked", 0, 0)
+			progress(Progress{Kind: "note", Label: "identical tool call repeated 3 times — loop interrupted", Iteration: iter})
+			msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: warning})
+			continue
+		}
 		results := r.execTools(ctx, rc, resp.Message.ToolCalls, progress, iter)
 		res.ToolCalls += len(results)
 		if s.onFast && rcfg.EscalateOnErrors > 0 {
@@ -571,6 +584,40 @@ func (r *Runner) recoverEmpty(ctx context.Context, runID string, s Settings, his
 		return strings.TrimSpace(narration)
 	}
 	return fmt.Sprintf("🤷 The model finished without writing an answer (finish reason: %s). The raw reply is in the trace.", finish)
+}
+
+// repeatedToolCall tracks one consecutive sequence of identical single tool
+// calls. JSON arguments are canonicalized so key order and whitespace do not
+// let a loop slip through. A different call, or a parallel batch, resets it.
+type repeatedToolCall struct {
+	name  string
+	args  string
+	count int
+}
+
+func (r *repeatedToolCall) reset() { *r = repeatedToolCall{} }
+
+// observe reports whether this is the third identical call in a row.
+func (r *repeatedToolCall) observe(call llm.ToolCall) bool {
+	args := call.Function.Arguments
+	var value any
+	if json.Unmarshal([]byte(args), &value) == nil {
+		if canonical, err := json.Marshal(value); err == nil {
+			args = string(canonical)
+		}
+	}
+	if call.Function.Name == r.name && args == r.args {
+		r.count++
+	} else {
+		r.name, r.args, r.count = call.Function.Name, args, 1
+	}
+	if r.count < 3 {
+		return false
+	}
+	// Reset after firing so a model that ignores the warning gets a fresh
+	// two-call runway before the next intervention, not an immediate block.
+	r.count = 0
+	return true
 }
 
 // execTools runs a batch of tool calls. Calls that need no approval run in

@@ -587,8 +587,9 @@ func (r *Runner) recoverEmpty(ctx context.Context, runID string, s Settings, his
 }
 
 // repeatedToolCall tracks one consecutive sequence of identical single tool
-// calls. JSON arguments are canonicalized so key order and whitespace do not
-// let a loop slip through. A different call, or a parallel batch, resets it.
+// calls. JSON arguments are canonicalized recursively, including stringified
+// nested JSON (notably mcp.arguments), so encoding differences do not let a
+// loop slip through. A different call, or a parallel batch, resets it.
 type repeatedToolCall struct {
 	name  string
 	args  string
@@ -597,15 +598,46 @@ type repeatedToolCall struct {
 
 func (r *repeatedToolCall) reset() { *r = repeatedToolCall{} }
 
-// observe reports whether this is the third identical call in a row.
-func (r *repeatedToolCall) observe(call llm.ToolCall) bool {
-	args := call.Function.Arguments
+// canonicalJSON normalizes object key order and whitespace. Some tools accept
+// a nested object either directly or as a JSON-encoded string; normalize those
+// strings too, recursively, so switching representation cannot evade the guard.
+func canonicalJSON(raw string) string {
 	var value any
-	if json.Unmarshal([]byte(args), &value) == nil {
-		if canonical, err := json.Marshal(value); err == nil {
-			args = string(canonical)
+	if json.Unmarshal([]byte(raw), &value) != nil {
+		return raw
+	}
+	value = normalizeJSONStrings(value)
+	if canonical, err := json.Marshal(value); err == nil {
+		return string(canonical)
+	}
+	return raw
+}
+
+func normalizeJSONStrings(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, child := range v {
+			v[key] = normalizeJSONStrings(child)
+		}
+	case []any:
+		for i, child := range v {
+			v[i] = normalizeJSONStrings(child)
+		}
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+			var nested any
+			if json.Unmarshal([]byte(trimmed), &nested) == nil {
+				return normalizeJSONStrings(nested)
+			}
 		}
 	}
+	return value
+}
+
+// observe reports whether this is the third identical call in a row.
+func (r *repeatedToolCall) observe(call llm.ToolCall) bool {
+	args := canonicalJSON(call.Function.Arguments)
 	if call.Function.Name == r.name && args == r.args {
 		r.count++
 	} else {

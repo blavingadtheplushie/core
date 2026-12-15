@@ -35,6 +35,20 @@ func TestRepeatedToolCallCanonicalizesJSON(t *testing.T) {
 	}
 }
 
+func TestRepeatedToolCallCanonicalizesNestedJSONStrings(t *testing.T) {
+	var guard repeatedToolCall
+	calls := []llm.ToolCall{
+		{Function: llm.FunctionCall{Name: "mcp", Arguments: `{"action":"call","server":"figma","tool":"use_figma","arguments":{"fileKey":"abc","code":"return 1;"}}`}},
+		{Function: llm.FunctionCall{Name: "mcp", Arguments: `{"action":"call","server":"figma","tool":"use_figma","arguments":"{\"fileKey\": \"abc\", \"code\": \"return 1;\"}"}`}},
+		{Function: llm.FunctionCall{Name: "mcp", Arguments: `{"tool":"use_figma","arguments":"{ \"code\":\"return 1;\", \"fileKey\":\"abc\" }","server":"figma","action":"call"}`}},
+	}
+	for i, call := range calls {
+		if got := guard.observe(call); got != (i == 2) {
+			t.Fatalf("call %d: observe() = %v, want %v", i+1, got, i == 2)
+		}
+	}
+}
+
 func TestLoopGuardBlocksThirdIdenticalCall(t *testing.T) {
 	var modelCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

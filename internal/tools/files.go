@@ -165,6 +165,9 @@ func registerFiles(d *Deps) {
 			defer unlock()
 			f, err := os.Open(p)
 			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return "", missingFileError(p)
+				}
 				return "", err
 			}
 			defer f.Close()
@@ -254,6 +257,9 @@ func registerFiles(d *Deps) {
 			defer unlock()
 			data, err := os.ReadFile(p)
 			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return "", missingFileError(p)
+				}
 				return "", err
 			}
 			s := string(data)
@@ -386,6 +392,60 @@ func registerFiles(d *Deps) {
 			return Clip(string(out), 0), nil
 		},
 	})
+}
+
+// missingFileError turns a bare ENOENT into an actionable hint: the path is
+// often remembered from an old conversation and the file has moved or was
+// deleted, so blind retries never help. Suggest up to 5 sibling files whose
+// name shares a distinctive token with the requested one (e.g. "speech",
+// "disinfo"), so the model can pick the real file instead of guessing.
+func missingFileError(p string) error {
+	msg := fmt.Sprintf("file does not exist: %s — do NOT retry the same path. If it came from a memory, it is stale: run fs_list on the folder (or shell `find <dir> -name '*%s*'`) to locate the real file, or recreate it", p, filepath.Base(p))
+	dir := filepath.Dir(p)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return errors.New(msg)
+	}
+	tokens := nameTokens(strings.TrimSuffix(filepath.Base(p), filepath.Ext(p)))
+	var near []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if len(near) < 5 && sharesToken(nameTokens(strings.TrimSuffix(name, filepath.Ext(name))), tokens) {
+			near = append(near, filepath.Join(dir, name))
+		}
+	}
+	if len(near) > 0 {
+		msg += ". Similarly named files in " + dir + ": " + strings.Join(near, ", ")
+	}
+	return errors.New(msg)
+}
+
+// nameTokens splits a file name into lowercase alphanumeric words of 4+
+// characters (short ones like "v2", "fr" or "a" match everything).
+func nameTokens(name string) []string {
+	var out []string
+	for _, t := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return r < 'a' || r > 'z' && (r < '0' || r > '9')
+	}) {
+		if len(t) >= 4 {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func sharesToken(a, b []string) bool {
+	for _, x := range a {
+		for _, y := range b {
+			if x == y {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func goGrep(root, pattern string) (string, error) {

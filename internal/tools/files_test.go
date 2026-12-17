@@ -37,6 +37,34 @@ func callFilesTool(t *testing.T, reg *core.Registry, name string, args map[strin
 	return tool.Handler(context.Background(), &core.RunContext{}, raw)
 }
 
+func TestFSReadMissingFileIsActionable(t *testing.T) {
+	d, reg := filesTestDeps(t)
+	os.MkdirAll(d.Cfg.WorkspaceDir, 0o755)
+	// the remembered file is gone, but a sibling with a shared name token exists
+	os.WriteFile(filepath.Join(d.Cfg.WorkspaceDir, "spiderverse_speech.md"), []byte("hello\n"), 0o644)
+	os.WriteFile(filepath.Join(d.Cfg.WorkspaceDir, "unrelated.txt"), []byte("x\n"), 0o644)
+	p := filepath.Join(d.Cfg.WorkspaceDir, "disinfo_speech_short.md")
+	_, err := callFilesTool(t, reg, "fs_read", map[string]any{"path": p})
+	if err == nil {
+		t.Fatalf("expected an error for a missing file")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "file does not exist") || !strings.Contains(msg, "do NOT retry") {
+		t.Fatalf("error must say the file is gone and forbid blind retries: %v", msg)
+	}
+	if !strings.Contains(msg, "spiderverse_speech.md") {
+		t.Fatalf("error should suggest the similarly named sibling: %v", msg)
+	}
+	if strings.Contains(msg, "unrelated.txt") {
+		t.Fatalf("unrelated files must not be suggested: %v", msg)
+	}
+	// fs_edit on a missing file gets the same hint
+	_, err = callFilesTool(t, reg, "fs_edit", map[string]any{"path": p, "old_text": "a", "new_text": "b"})
+	if err == nil || !strings.Contains(err.Error(), "file does not exist") {
+		t.Fatalf("fs_edit on a missing file should get the same hint: %v", err)
+	}
+}
+
 func TestFSEditMissingPathIsActionable(t *testing.T) {
 	_, reg := filesTestDeps(t)
 	_, err := callFilesTool(t, reg, "fs_edit", map[string]any{"old_text": "alpha", "new_text": "beta"})

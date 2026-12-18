@@ -44,6 +44,10 @@ type Service struct {
 	mu      sync.RWMutex
 	vectors map[int64][]float32
 	loaded  bool
+
+	embedMu       sync.Mutex
+	embedFailures int
+	embedRetryAt  time.Time
 }
 
 func New(st *store.Store, client *llm.Client, embedModel string) *Service {
@@ -64,16 +68,42 @@ func (s *Service) embedTimeout(ctx context.Context, text string, timeout time.Du
 	if !s.VectorsEnabled() {
 		return nil
 	}
+	s.embedMu.Lock()
+	if time.Now().Before(s.embedRetryAt) {
+		s.embedMu.Unlock()
+		return nil
+	}
+	s.embedMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out, err := s.llm.Embed(ctx, s.model, []string{text})
 	if err != nil || len(out) == 0 {
 		if err != nil {
-			slog.Warn("embedding failed", "err", err)
+			s.embedFailed(err)
 		}
 		return nil
 	}
+	s.embedMu.Lock()
+	s.embedFailures = 0
+	s.embedRetryAt = time.Time{}
+	s.embedMu.Unlock()
 	return out[0]
+}
+
+// embedFailed opens a circuit after three consecutive failures. An exhausted
+// monthly quota must not turn every recall and memory write into another API
+// call (354 failures in 24 h on 2026-12-17); keyword search remains available.
+func (s *Service) embedFailed(err error) {
+	s.embedMu.Lock()
+	defer s.embedMu.Unlock()
+	s.embedFailures++
+	if s.embedFailures < 3 {
+		slog.Warn("embedding failed", "err", err)
+		return
+	}
+	backoff := 5 * time.Minute * time.Duration(1<<min(s.embedFailures-3, 5))
+	s.embedRetryAt = time.Now().Add(backoff)
+	slog.Warn("embedding unavailable; using keyword search and backing off", "err", err, "consecutive_failures", s.embedFailures, "retry_after", backoff)
 }
 
 func encode(v []float32) []byte {

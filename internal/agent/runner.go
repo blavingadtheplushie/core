@@ -483,6 +483,15 @@ func (r *Runner) Run(parent context.Context, req Request) (res Result) {
 			narration = resp.Message.Content
 		}
 		if len(resp.Message.ToolCalls) == 0 {
+			// A model occasionally answers "done" from the thread history without
+			// doing anything (five false PDF uploads on 2026-12-17). Give it one
+			// explicit chance to act; a genuine conversational answer is allowed
+			// after that, so this cannot trap the run in a tool-call loop.
+			if iter == 1 && len(defs) > 0 && res.ToolCalls == 0 && partial == "" && req.Depth == 0 && req.Source != "self" {
+				r.step(res.RunID, "action_guard", "no_tool_reply", "", resp.Message.Content, "nudged", 0, 0)
+				msgs = append(msgs, llm.Message{Role: "user", Content: "[System] You replied without using any tool. If the request asks you to do, change, check, find, send or verify something, do it NOW with the available tools; never infer completion from earlier messages. Only reply directly if it is purely conversational or you can truthfully explain a concrete blocker."})
+				continue
+			}
 			res.Output = strings.TrimSpace(partial + resp.Message.Content)
 			if res.Output == "" {
 				res.Output = r.recoverEmpty(ctx, res.RunID, s, msgs[:len(msgs)-1], resp, narration, &res.Usage)

@@ -49,6 +49,89 @@ func TestRepeatedToolCallCanonicalizesNestedJSONStrings(t *testing.T) {
 	}
 }
 
+func TestNoToolActionClaimGetsOneNudge(t *testing.T) {
+	var modelCalls, executions atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Messages []llm.Message `json:"messages"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		call := modelCalls.Add(1)
+		msg := map[string]any{"role": "assistant", "content": "Done, the PDF is attached."}
+		switch call {
+		case 1:
+			msg = map[string]any{"role": "assistant", "content": "Done, the PDF is attached."}
+		case 2:
+			last := body.Messages[len(body.Messages)-1]
+			if last.Role != "user" || !strings.Contains(last.Content, "do it NOW with the available tools") {
+				t.Errorf("action nudge missing: %+v", last)
+			}
+			msg = map[string]any{"role": "assistant", "content": nil, "tool_calls": []map[string]any{{
+				"id": "upload", "type": "function", "function": map[string]string{"name": "slack_upload", "arguments": `{"path":"/workspace/speech.pdf"}`},
+			}}}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": msg, "finish_reason": "stop"}}})
+	}))
+	defer srv.Close()
+	cfg := &config.Config{AgentName: "TEST", LLMBaseURL: srv.URL, LLMModel: "fake", LLMFastModel: "fake", LLMContextLimit: 100000,
+		WorkspaceDir: t.TempDir(), DataDir: t.TempDir(), Timezone: time.UTC, TZName: "UTC", Language: "English"}
+	st, err := store.Open(cfg.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := core.NewRegistry(st)
+	reg.Add(&core.Tool{Name: "slack_upload", Category: "slack", Handler: func(context.Context, *core.RunContext, json.RawMessage) (string, error) {
+		executions.Add(1)
+		return "File uploaded: speech.pdf", nil
+	}})
+	bus := core.NewBus()
+	r := NewRunner(cfg, st, memory.New(st, nil, ""), llm.New(srv.URL, ""), reg, bus, core.NewApprovals(st, bus, reg), core.NewAccess(st, nil))
+	res := r.Run(context.Background(), Request{Source: "slack", Text: "edit and upload the PDF !opus", NoReflect: true})
+	if res.Status != "done" {
+		t.Fatalf("status %s: %s", res.Status, res.Output)
+	}
+	if got := executions.Load(); got != 1 {
+		t.Fatalf("upload executed %d times, want 1", got)
+	}
+	if got := modelCalls.Load(); got != 3 {
+		t.Fatalf("model called %d times, want 3 (empty action, tool, final answer)", got)
+	}
+	if got := st.Count(`SELECT COUNT(*) FROM run_steps WHERE run_id = ? AND kind = 'action_guard' AND status = 'nudged'`, res.RunID); got != 1 {
+		t.Fatalf("action_guard steps = %d, want 1", got)
+	}
+}
+
+func TestConversationalNoToolReplyIsNotRetried(t *testing.T) {
+	var modelCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		modelCalls.Add(1)
+		json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "hiii :blahaj-heart:"}, "finish_reason": "stop"}}})
+	}))
+	defer srv.Close()
+	cfg := &config.Config{AgentName: "TEST", LLMBaseURL: srv.URL, LLMModel: "fake", LLMFastModel: "fake", LLMContextLimit: 100000,
+		WorkspaceDir: t.TempDir(), DataDir: t.TempDir(), Timezone: time.UTC, TZName: "UTC", Language: "English"}
+	st, err := store.Open(cfg.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := core.NewRegistry(st)
+	reg.Add(&core.Tool{Name: "web_search", Category: "web", Handler: func(context.Context, *core.RunContext, json.RawMessage) (string, error) {
+		return "unused", nil
+	}})
+	bus := core.NewBus()
+	r := NewRunner(cfg, st, memory.New(st, nil, ""), llm.New(srv.URL, ""), reg, bus, core.NewApprovals(st, bus, reg), core.NewAccess(st, nil))
+	res := r.Run(context.Background(), Request{Source: "slack", Text: "hello", NoReflect: true})
+	if res.Output != "hiii :blahaj-heart:" {
+		t.Fatalf("output = %q", res.Output)
+	}
+	if got := modelCalls.Load(); got != 2 {
+		t.Fatalf("model called %d times, want exactly one nudge then the answer", got)
+	}
+}
+
 func TestLoopGuardBlocksThirdIdenticalCall(t *testing.T) {
 	var modelCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

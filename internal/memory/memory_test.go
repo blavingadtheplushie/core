@@ -2,8 +2,14 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"blavingad/internal/llm"
 	"blavingad/internal/store"
 )
 
@@ -29,6 +35,68 @@ func TestSaveSearchAndDedupe(t *testing.T) {
 	}
 	if got := m.Search(ctx, "thé", "fact", 5); len(got) != 0 {
 		t.Errorf("kind filter ignored: %+v", got)
+	}
+}
+
+func TestEmbeddingFailureCircuitBreaker(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusPaymentRequired)
+		json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": "monthly quota exhausted"}})
+	}))
+	defer srv.Close()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(st, llm.New(srv.URL, ""), "fake-embed")
+	for i := 0; i < 20; i++ {
+		if got := m.embedTimeout(context.Background(), "quota is exhausted", time.Second); got != nil {
+			t.Fatal("failed embedding returned a vector")
+		}
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("embedding endpoint called %d times, want 3 before the circuit opens", got)
+	}
+	m.embedMu.Lock()
+	m.embedRetryAt = time.Now().Add(-time.Second) // simulate the backoff expiring
+	m.embedMu.Unlock()
+	m.embedTimeout(context.Background(), "retry after cooldown", time.Second)
+	if got := calls.Load(); got != 4 {
+		t.Fatalf("embedding did not retry after cooldown: %d calls", got)
+	}
+}
+
+func TestEmbeddingSuccessResetsCircuitBreaker(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) <= 3 {
+			w.WriteHeader(http.StatusPaymentRequired)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"index": 0, "embedding": []float32{1, 0}}}})
+	}))
+	defer srv.Close()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(st, llm.New(srv.URL, ""), "fake-embed")
+	for i := 0; i < 3; i++ {
+		m.embedTimeout(context.Background(), "failure", time.Second)
+	}
+	m.embedMu.Lock()
+	m.embedRetryAt = time.Now().Add(-time.Second)
+	m.embedMu.Unlock()
+	if got := m.embedTimeout(context.Background(), "provider recovered", time.Second); len(got) != 2 {
+		t.Fatalf("recovered provider returned %v", got)
+	}
+	m.embedMu.Lock()
+	failures, retryAt := m.embedFailures, m.embedRetryAt
+	m.embedMu.Unlock()
+	if failures != 0 || !retryAt.IsZero() {
+		t.Fatalf("success did not reset circuit: failures=%d retryAt=%v", failures, retryAt)
 	}
 }
 

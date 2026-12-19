@@ -140,6 +140,8 @@ func (b *Bot) onInteraction(ctx context.Context, cb slack.InteractionCallback) {
 			b.decide(ctx, cb, act)
 		case "ask_open":
 			b.openAsk(ctx, cb, act)
+		case "continuation_cancel", "continuation_continue":
+			b.decideContinuation(ctx, cb, act)
 		}
 	}
 }

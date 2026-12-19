@@ -844,6 +844,7 @@ const STEP_META = {
   context: ['history', 'memory', 'Prompt size'],
   route: ['route', 'llm', 'Model router'],
   loop_guard: ['shield', 'denied', 'Loop guard'],
+  iteration_limit: ['stop', 'warn', 'Step limit reached'],
 };
 
 function parseUsage(step) {

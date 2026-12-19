@@ -130,6 +130,9 @@ type Result struct {
 	Usage     llm.Usage
 	Memories  int // memories recalled into the prompt
 	Model     string
+	// IterationLimit is true when the tool loop exhausted its step budget and
+	// had to force a final answer. It is not a token-limit cut or an error.
+	IterationLimit bool
 	// Reflecting is true when a background reflection was started; it ends
 	// with a run.reflected event.
 	Reflecting bool
@@ -309,7 +312,7 @@ func (r *Runner) Run(parent context.Context, req Request) (res Result) {
 		res.Output = core.Secrets.Redact(res.Output)
 		r.st.DB.Exec(`UPDATE runs SET output = ?, status = ?, error = ?, tool_calls = ?, prompt_tokens = ?, completion_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, finished_at = ? WHERE id = ?`,
 			res.Output, status, nullable(errText), res.ToolCalls, res.Usage.PromptTokens, res.Usage.CompletionTokens, res.Usage.CacheReadTokens, res.Usage.CacheWriteTokens, store.Now(), res.RunID)
-		r.bus.Publish("run.finished", map[string]any{"id": res.RunID, "status": status, "output": textutil.Short(res.Output, 300), "tool_calls": res.ToolCalls})
+		r.bus.Publish("run.finished", map[string]any{"id": res.RunID, "status": status, "output": textutil.Short(res.Output, 300), "tool_calls": res.ToolCalls, "iteration_limit": res.IterationLimit})
 	}()
 
 	if !r.cfg.LLMConfigured() {
@@ -528,6 +531,8 @@ func (r *Runner) Run(parent context.Context, req Request) (res Result) {
 		}
 		msgs = llm.CapImages(msgs, maxContextImages)
 		if iter == maxIter {
+			res.IterationLimit = true
+			r.step(res.RunID, "iteration_limit", "step limit", fmt.Sprintf("%d", maxIter), "The tool loop exhausted its step budget; a final answer was forced.", "limit", 0, 0)
 			msgs = append(msgs, llm.Message{Role: "user", Content: "[System] Step limit reached. Answer now without calling any tool: summarize what you did, the result, and what is left to do."})
 			resp, err := r.chatClient(s).Chat(ctx, llm.Request{Model: s.Model, Messages: msgs, Temperature: &temp, MaxTokens: r.cfg.LLMMaxTokens})
 			if err != nil {

@@ -49,12 +49,20 @@ type Bot struct {
 	locks    map[string]*sync.Mutex
 	chanName map[string]string
 	noPlans  atomic.Bool // workspace rejected plan blocks
+
+	// continuations are short-lived, per-thread cooldowns after a run hits
+	// its iteration limit. They are deliberately in memory: a restart must
+	// never replay a continuation without a fresh human request.
+	continuations map[string]*continuation
+	// resumeContinuationFn is replaceable in tests; production always uses
+	// resumeContinuation, which enters the normal Slack response pipeline.
+	resumeContinuationFn func(context.Context, *continuation)
 }
 
 func New(cfg *config.Config, st *store.Store, mem *memory.Service, runner *agent.Runner, ap *core.Approvals, access *core.Access, bus *core.Bus) *Bot {
 	api := slack.New(cfg.SlackBotToken, slack.OptionAppLevelToken(cfg.SlackAppToken))
 	return &Bot{cfg: cfg, st: st, mem: mem, runner: runner, approvals: ap, access: access, bus: bus, API: api,
-		sm: socketmode.New(api), locks: map[string]*sync.Mutex{}, chanName: map[string]string{}}
+		sm: socketmode.New(api), locks: map[string]*sync.Mutex{}, chanName: map[string]string{}, continuations: map[string]*continuation{}}
 }
 
 func (b *Bot) Start(ctx context.Context) error {
@@ -256,6 +264,9 @@ func (b *Bot) onMessage(ctx context.Context, ev *slackevents.MessageEvent) {
 	var files []slack.File
 	if ev.Message != nil {
 		files = ev.Message.Files
+	}
+	if b.offerContinuation(ctx, ev, &prof) {
+		return
 	}
 	b.respond(ctx, ev, files, &prof)
 }
@@ -485,6 +496,13 @@ func (b *Bot) recentChannel(ctx context.Context, channel, before string) string 
 }
 
 func (b *Bot) respond(ctx context.Context, ev *slackevents.MessageEvent, files []slack.File, prof *core.Profile, notes ...string) {
+	parentID := ""
+	// A continuation may pass its original run id as the final argument. Keep
+	// this optional so all existing callers retain their ordinary run graph.
+	if len(notes) > 0 && strings.HasPrefix(notes[len(notes)-1], "run_") {
+		parentID = notes[len(notes)-1]
+		notes = notes[:len(notes)-1]
+	}
 	inThread := ev.ThreadTimeStamp != ""
 	replyThread := ev.ThreadTimeStamp
 	if !inThread {
@@ -529,7 +547,7 @@ func (b *Bot) respond(ctx context.Context, ev *slackevents.MessageEvent, files [
 	res := b.runner.Run(ctx, agent.Request{
 		Source: "slack", Channel: ev.Channel, ChannelName: b.channelName(ctx, ev.Channel),
 		ThreadTS: ev.ThreadTimeStamp, MessageTS: ev.TimeStamp, UserID: ev.User, UserName: userName,
-		Text: fmt.Sprintf("%s (<@%s>): %s", userName, ev.User, text), History: b.history(ctx, ev), Images: images, Extra: extra, Profile: prof,
+		Text: fmt.Sprintf("%s (<@%s>): %s", userName, ev.User, text), History: b.history(ctx, ev), Images: images, Extra: extra, Profile: prof, ParentID: parentID,
 		OnStart:    func(id string) { live.runID = id },
 		OnProgress: live.progress,
 	})
@@ -538,6 +556,17 @@ func (b *Bot) respond(ctx context.Context, ev *slackevents.MessageEvent, files [
 		b.st.DB.Exec(`INSERT OR IGNORE INTO threads(channel, thread_ts, created_at) VALUES(?,?,?)`, ev.Channel, replyThread, store.Now())
 	}
 	b.st.DB.Exec(`UPDATE runs SET reply_ts = ? WHERE id = ?`, ts, res.RunID)
+	if res.IterationLimit && ev.BotID == "" {
+		b.markIterationLimit(ev, res.RunID)
+		// Keep the original task when a continuation itself runs out of steps.
+		if parentID != "" {
+			b.mu.Lock()
+			if c := b.continuations[continuationKey(ev.Channel, replyThread)]; c != nil && c.runID == res.RunID {
+				c.baseRun = parentID
+			}
+			b.mu.Unlock()
+		}
+	}
 }
 
 // ---------- reactions / joins ----------

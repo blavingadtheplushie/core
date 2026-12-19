@@ -69,6 +69,9 @@ func TestNoToolActionClaimGetsOneNudge(t *testing.T) {
 			if last.Role != "user" || !strings.Contains(last.Content, "do it NOW with the available tools") {
 				t.Errorf("action nudge missing: %+v", last)
 			}
+			if !strings.Contains(last.Content, "not a user message") || !strings.Contains(last.Content, "answer the original request normally") {
+				t.Errorf("nudge does not forbid answering the guard itself: %+v", last)
+			}
 			msg = map[string]any{"role": "assistant", "content": nil, "tool_calls": []map[string]any{{
 				"id": "upload", "type": "function", "function": map[string]string{"name": "slack_upload", "arguments": `{"path":"/workspace/speech.pdf"}`},
 			}}}

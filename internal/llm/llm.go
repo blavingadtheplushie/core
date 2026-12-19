@@ -170,6 +170,14 @@ type rawResponse struct {
 	} `json:"error"`
 }
 
+// reasoningControlsTemperature reports models whose provider rejects an
+// explicit temperature: sampling is controlled by reasoning_effort instead.
+// Omitting the field lets the provider use its reasoning default.
+func reasoningControlsTemperature(model string) bool {
+	model = strings.ToLower(model)
+	return strings.HasPrefix(model, "mistral-5-flash")
+}
+
 // Chat sends a chat completion request with retry on rate limits and
 // transient server errors.
 func (c *Client) Chat(ctx context.Context, req Request) (*Response, error) {
@@ -184,7 +192,7 @@ func (c *Client) Chat(ctx context.Context, req Request) (*Response, error) {
 			body["tool_choice"] = req.ToolChoice
 		}
 	}
-	if req.Temperature != nil {
+	if req.Temperature != nil && !reasoningControlsTemperature(req.Model) {
 		body["temperature"] = *req.Temperature
 	}
 	if req.MaxTokens > 0 {

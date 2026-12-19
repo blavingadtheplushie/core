@@ -11,6 +11,30 @@ import (
 	"testing"
 )
 
+// Mistral 5 Flash rejects temperature unless it is exactly 1.0: sampling is
+// controlled by reasoning_effort. Omit our configured temperature entirely.
+func TestMistral5FlashOmitsTemperature(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"pong"}}]}`))
+	}))
+	defer srv.Close()
+	temp := 0.4
+	_, err := New(srv.URL, "key").Chat(context.Background(), Request{
+		Model: "mistral-5-flash", Temperature: &temp,
+		Messages: []Message{{Role: "user", Content: "ping"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value, ok := body["temperature"]; ok {
+		t.Errorf("temperature must be omitted for mistral-5-flash, got %v", value)
+	}
+}
+
 func TestRequestHeaders(t *testing.T) {
 	var got http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

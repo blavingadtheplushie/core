@@ -54,9 +54,11 @@ type Bot struct {
 	// its iteration limit. They are deliberately in memory: a restart must
 	// never replay a continuation without a fresh human request.
 	continuations map[string]*continuation
-	// resumeContinuationFn is replaceable in tests; production always uses
-	// resumeContinuation, which enters the normal Slack response pipeline.
+	// resumeContinuationFn and deleteContinuationFn are replaceable in tests;
+	// production enters the normal Slack response pipeline and removes the
+	// ephemeral card through the interaction's response_url.
 	resumeContinuationFn func(context.Context, *continuation)
+	deleteContinuationFn func(context.Context, string) error
 }
 
 func New(cfg *config.Config, st *store.Store, mem *memory.Service, runner *agent.Runner, ap *core.Approvals, access *core.Access, bus *core.Bus) *Bot {

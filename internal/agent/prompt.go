@@ -105,6 +105,7 @@ func (r *Runner) environment(rc *core.RunContext) string {
 		b.WriteString("- Trigger: an incoming email\n")
 	case "schedule":
 		b.WriteString("- Trigger: one of your scheduled tasks. Your final answer is posted in the channel. If there is nothing new or actionable to report (no change, nothing to do), end your final answer with [SILENT] (it can follow a short internal note) and nothing will be posted.\n")
+		b.WriteString("- A scheduled task is an ACTION, not a question: your FIRST reply must already contain the tool call(s) that fetch the current state (never a text-only plan, never a tool call with empty arguments). Copy the exact arguments from the task text or your memories; if a required argument is missing, read the tool schema with `mcp action=list` instead of calling it empty.\n")
 	case "self":
 		b.WriteString("- Trigger: your self-improvement review\n")
 	case "subagent":

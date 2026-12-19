@@ -91,7 +91,7 @@ func TestContinuationRequiresActualLimitAndSameUser(t *testing.T) {
 	b.mu.Lock()
 	c := b.continuations[key]
 	b.mu.Unlock()
-	if c == nil || c.state != "waiting" {
+	if c == nil || c.state != "waiting" || c.cardTS != "200.000" {
 		t.Fatalf("bad pending continuation: %+v", c)
 	}
 	if !b.finishContinuation(key, c, "cancelled") {
@@ -104,7 +104,7 @@ func TestContinuationRequiresActualLimitAndSameUser(t *testing.T) {
 
 func TestContinuationButtonAuthorizationAndSingleDecision(t *testing.T) {
 	b, calls := continuationBot(t)
-	c := &continuation{id: "cont_1", channel: "C1", thread: "100.000", state: "waiting", ev: slackevents.MessageEvent{User: "U1"}}
+	c := &continuation{id: "cont_1", channel: "C1", thread: "100.000", cardTS: "200.000", state: "waiting", ev: slackevents.MessageEvent{User: "U1"}}
 	key := continuationKey(c.channel, c.thread)
 	b.continuations[key] = c
 	act := &slack.BlockAction{ActionID: "continuation_cancel", Value: c.id}
@@ -148,7 +148,7 @@ func TestContinuationTimerResumesExactlyOnce(t *testing.T) {
 	b, calls := continuationBot(t)
 	resumed := make(chan *continuation, 2)
 	b.resumeContinuationFn = func(_ context.Context, c *continuation) { resumed <- c }
-	c := &continuation{id: "cont_timer", channel: "C1", thread: "100.000", state: "waiting", runID: "run_old", ev: slackevents.MessageEvent{User: "U1"}}
+	c := &continuation{id: "cont_timer", channel: "C1", thread: "100.000", cardTS: "200.000", state: "waiting", runID: "run_old", ev: slackevents.MessageEvent{User: "U1"}}
 	key := continuationKey(c.channel, c.thread)
 	b.continuations[key] = c
 	ctx, cancel := context.WithCancel(context.Background())
@@ -184,17 +184,23 @@ func TestContinuationTimerResumesExactlyOnce(t *testing.T) {
 		t.Fatal("timer resumed more than once")
 	default:
 	}
+	foundCountdown, deleted := false, false
 	for _, call := range *calls {
-		if call.path == "/chat.update" {
-			t.Fatalf("ephemeral cooldown must not use chat.update: %+v", call)
+		if call.path == "/chat.update" && strings.Contains(fmt.Sprint(call.body["text"]), "continuing in") {
+			foundCountdown = true
 		}
+		if call.path == "/chat.delete" && call.body["ts"] == "200.000" {
+			deleted = true
+		}
+	}
+	if !foundCountdown || !deleted {
+		t.Fatalf("timer did not refresh and delete the Slack card: %+v", *calls)
 	}
 }
 
-func TestContinuationCardUsesNativeRelativeDate(t *testing.T) {
+func TestContinuationCardHasBothButtonsAndRealCountdown(t *testing.T) {
 	c := &continuation{id: "cont_1"}
-	deadline := time.Unix(1_800_000_000, 0)
-	blocks := continuationBlocks(c, deadline)
+	blocks := continuationBlocks(c, 10)
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %d", len(blocks))
 	}
@@ -203,51 +209,55 @@ func TestContinuationCardUsesNativeRelativeDate(t *testing.T) {
 		t.Fatalf("buttons missing: %+v", blocks[1])
 	}
 	js, _ := json.Marshal(blocks)
-	for _, want := range []string{`\u003c!date^1800000000^{ago}|in 10 seconds\u003e`, "continuation_cancel", "continuation_continue", "Cancel", "Continue now"} {
+	for _, want := range []string{"Continuing in 10s", "continuation_cancel", "continuation_continue", "Cancel", "Continue now"} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("card misses %q: %s", want, js)
 		}
 	}
+	if strings.Contains(string(js), "{ago}") {
+		t.Fatalf("minute-rounded native date returned: %s", js)
+	}
 }
 
-func TestContinuationCardIsEphemeralAndThreaded(t *testing.T) {
+func TestContinuationCardIsThreaded(t *testing.T) {
 	b, calls := continuationBot(t)
-	c := &continuation{id: "cont_ephemeral", channel: "C1", thread: "100.000", ev: slackevents.MessageEvent{User: "U1"}}
-	if err := b.postContinuationCard(context.Background(), c); err != nil {
+	c := &continuation{id: "cont_countdown", channel: "C1", thread: "100.000", ev: slackevents.MessageEvent{User: "U1"}}
+	ts, err := b.postContinuationCard(context.Background(), c, 10)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(*calls) != 1 || (*calls)[0].path != "/chat.postEphemeral" {
-		t.Fatalf("card was not posted ephemerally: %+v", *calls)
+	if ts != "200.000" || len(*calls) != 1 || (*calls)[0].path != "/chat.postMessage" {
+		t.Fatalf("card was not posted normally: ts=%q calls=%+v", ts, *calls)
 	}
 	call := (*calls)[0]
-	if call.body["user"] != "U1" || call.body["thread_ts"] != "100.000" {
-		t.Fatalf("wrong ephemeral recipient or thread: %+v", call.body)
+	if call.body["thread_ts"] != "100.000" {
+		t.Fatalf("wrong thread: %+v", call.body)
 	}
-	if !strings.Contains(fmt.Sprint(call.body["blocks"]), "{ago}") {
-		t.Fatalf("native relative date missing: %+v", call.body)
+	if !strings.Contains(fmt.Sprint(call.body["blocks"]), "Continuing in 10s") {
+		t.Fatalf("real countdown missing: %+v", call.body)
 	}
 }
 
-func TestContinuationButtonDeletesEphemeralCard(t *testing.T) {
-	b, _ := continuationBot(t)
-	c := &continuation{id: "cont_delete", channel: "C1", thread: "100.000", state: "waiting", ev: slackevents.MessageEvent{User: "U1"}}
+func TestContinuationButtonDeletesCard(t *testing.T) {
+	b, calls := continuationBot(t)
+	c := &continuation{id: "cont_delete", channel: "C1", thread: "100.000", cardTS: "200.000", state: "waiting", ev: slackevents.MessageEvent{User: "U1"}}
 	key := continuationKey(c.channel, c.thread)
 	b.continuations[key] = c
-	var deleted string
-	b.deleteContinuationFn = func(_ context.Context, url string) error {
-		deleted = url
-		return nil
-	}
 	cb := slack.InteractionCallback{
-		Channel:     slack.Channel{GroupConversation: slack.GroupConversation{Conversation: slack.Conversation{ID: "C1"}}},
-		User:        slack.User{ID: "U1"},
-		ResponseURL: "https://hooks.slack.com/actions/test",
+		Channel: slack.Channel{GroupConversation: slack.GroupConversation{Conversation: slack.Conversation{ID: "C1"}}},
+		User:    slack.User{ID: "U1"},
 	}
 	b.decideContinuation(context.Background(), cb, &slack.BlockAction{ActionID: "continuation_cancel", Value: c.id})
-	if deleted != cb.ResponseURL {
-		t.Fatalf("ephemeral card was not deleted through response_url: %q", deleted)
-	}
 	if c.state != "cancelled" {
 		t.Fatalf("cancel was not applied: %+v", c)
+	}
+	deleted := false
+	for _, call := range *calls {
+		if call.path == "/chat.delete" && call.body["ts"] == c.cardTS {
+			deleted = true
+		}
+	}
+	if !deleted {
+		t.Fatalf("card was not deleted: %+v", *calls)
 	}
 }

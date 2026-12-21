@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -61,6 +62,47 @@ func (d *Deps) slackAsUser(ctx context.Context, rc *core.RunContext) (*slack.Cli
 		return nil, errors.New("this tool acts as the token's owner: only that person can use it")
 	}
 	return api, nil
+}
+
+// slackThreadParent returns the parent ts advertised by a Slack permalink.
+// Search hits for replies carry it in thread_ts; using the hit's own ts with
+// conversations.replies returns thread_not_found.
+func slackThreadParent(permalink string) string {
+	u, err := url.Parse(permalink)
+	if err != nil {
+		return ""
+	}
+	return u.Query().Get("thread_ts")
+}
+
+// readSlackThreadAsUser reads a thread, recovering automatically when the
+// caller supplied a reply ts instead of its parent. Slack returns
+// thread_not_found for a standalone message too, so the single-message history
+// fallback is intentional: it is more useful than a dead-end error and says
+// explicitly that no thread was found.
+func readSlackThreadAsUser(ctx context.Context, api *slack.Client, channel, threadTS string, limit int) ([]slack.Message, string, error) {
+	msgs, _, _, err := api.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: channel, Timestamp: threadTS, Limit: limit})
+	if err == nil || !strings.Contains(err.Error(), "thread_not_found") {
+		return msgs, "", err
+	}
+	// A bounded history lookup finds the parent of a reply even when the caller
+	// only has its ts (search results do not always expose thread_ts).
+	res, herr := api.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{ChannelID: channel, Latest: threadTS, Inclusive: true, Limit: 1})
+	if herr != nil {
+		return nil, "", fmt.Errorf("%s (thread_ts must be the PARENT message ts in that exact channel: if the ts came from a search hit that is a reply, use its thread_ts / the 'thread_ts=' param of its permalink, or omit thread_ts to read the channel history)", err.Error())
+	}
+	if len(res.Messages) == 0 {
+		return nil, "", fmt.Errorf("%s (message %s was not found in channel %s; check the channel and use the parent ts)", err.Error(), threadTS, channel)
+	}
+	m := res.Messages[0]
+	if m.ThreadTimestamp != "" && m.ThreadTimestamp != m.Timestamp {
+		msgs, _, _, rerr := api.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: channel, Timestamp: m.ThreadTimestamp, Limit: limit})
+		if rerr == nil {
+			return msgs, fmt.Sprintf("(resolved reply ts %s to parent thread %s)\n", threadTS, m.ThreadTimestamp), nil
+		}
+	}
+	// Not a threaded message: return the message itself rather than failing.
+	return []slack.Message{m}, fmt.Sprintf("(no thread found at ts %s; showing that single message)\n", threadTS), nil
 }
 
 func registerSlackUser(d *Deps) {
@@ -130,7 +172,7 @@ func registerSlackUser(d *Deps) {
 
 	d.Reg.Add(&core.Tool{
 		Name: "slack_read_as_paul", Category: "slack", Emoji: "🧵", Available: ok,
-		Description: "Reads a Slack thread (thread_ts) or the latest messages of a channel AS PAUL, including channels Blavingad is not in. Use after slack_search_as_paul. Only works when Paul himself asks.",
+		Description: "Reads a Slack thread (thread_ts) or the latest messages of a channel AS PAUL, including channels Blavingad is not in. Use after slack_search_as_paul. Only works when Paul himself asks. For a search hit that is a reply, thread_ts is the parent ts in its permalink (a reply ts is also resolved automatically).",
 		Params: core.Obj(map[string]any{
 			"channel":   core.Str("Channel ID (C…/G…)."),
 			"thread_ts": core.Str("Parent message timestamp to read a whole thread (optional)."),
@@ -154,8 +196,9 @@ func registerSlackUser(d *Deps) {
 				return "", err
 			}
 			var msgs []slack.Message
+			note := ""
 			if a.ThreadTS != "" {
-				msgs, _, _, err = api.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: a.Channel, Timestamp: a.ThreadTS, Limit: a.Limit})
+				msgs, note, err = readSlackThreadAsUser(ctx, api, a.Channel, a.ThreadTS, a.Limit)
 			} else {
 				var res *slack.GetConversationHistoryResponse
 				res, err = api.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{ChannelID: a.Channel, Limit: a.Limit})
@@ -176,7 +219,7 @@ func registerSlackUser(d *Deps) {
 			if len(msgs) == 0 {
 				return "No messages.", nil
 			}
-			return Clip(d.formatMessages(ctx, msgs), 0), nil
+			return Clip(note+d.formatMessages(ctx, msgs), 0), nil
 		},
 	})
 }

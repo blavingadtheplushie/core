@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -40,6 +41,19 @@ func TestSlackThreadParent(t *testing.T) {
 	}
 	if got := slackThreadParent("https://hackclub.slack.com/archives/C1/p1797617282472199"); got != "" {
 		t.Fatalf("top-level permalink parent = %q", got)
+	}
+}
+
+func TestSlackUserErrorExplainsDMScope(t *testing.T) {
+	err := slackUserError(errors.New("missing_scope"), "D0CU67ZKGVB")
+	if err == nil || !strings.Contains(err.Error(), "im:history/mpim:history") || !strings.Contains(err.Error(), "Do not retry other D… channels") {
+		t.Fatalf("DM scope error is not actionable: %v", err)
+	}
+	if got := slackUserError(errors.New("missing_scope"), "C0BS4C064FR"); got == nil || !strings.Contains(got.Error(), "lacks the scope") {
+		t.Fatalf("channel scope error = %v", got)
+	}
+	if got := slackUserError(errors.New("channel_not_found"), "D1"); got == nil || got.Error() != "channel_not_found" {
+		t.Fatalf("unrelated error changed: %v", got)
 	}
 }
 

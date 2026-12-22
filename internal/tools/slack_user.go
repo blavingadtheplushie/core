@@ -75,6 +75,19 @@ func slackThreadParent(permalink string) string {
 	return u.Query().Get("thread_ts")
 }
 
+// slackUserError turns Slack's terse scope failures into a next step. In
+// particular, channels:history/groups:history do not authorize DMs: reading a
+// D… conversation needs im:history (and mpim:history for group DMs).
+func slackUserError(err error, channel string) error {
+	if err == nil || !strings.Contains(err.Error(), "missing_scope") {
+		return err
+	}
+	if strings.HasPrefix(strings.ToUpper(channel), "D") {
+		return fmt.Errorf("%s (Paul's Slack user token cannot read DM histories: it has channels:history/groups:history but lacks im:history/mpim:history. Do not retry other D… channels; use a C…/G… channel, the bot's own Slack tools for a DM with Blavingad, or ask Paul for content he has not shared)", err)
+	}
+	return fmt.Errorf("%s (Paul's Slack user token lacks the scope required for this conversation; do not retry the same call. Check the token's granted scopes or use another authorized source)", err)
+}
+
 // readSlackThreadAsUser reads a thread, recovering automatically when the
 // caller supplied a reply ts instead of its parent. Slack returns
 // thread_not_found for a standalone message too, so the single-message history
@@ -83,7 +96,7 @@ func slackThreadParent(permalink string) string {
 func readSlackThreadAsUser(ctx context.Context, api *slack.Client, channel, threadTS string, limit int) ([]slack.Message, string, error) {
 	msgs, _, _, err := api.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: channel, Timestamp: threadTS, Limit: limit})
 	if err == nil || !strings.Contains(err.Error(), "thread_not_found") {
-		return msgs, "", err
+		return msgs, "", slackUserError(err, channel)
 	}
 	// A bounded history lookup finds the parent of a reply even when the caller
 	// only has its ts (search results do not always expose thread_ts).
@@ -172,7 +185,7 @@ func registerSlackUser(d *Deps) {
 
 	d.Reg.Add(&core.Tool{
 		Name: "slack_read_as_paul", Category: "slack", Emoji: "🧵", Available: ok,
-		Description: "Reads a Slack thread (thread_ts) or the latest messages of a channel AS PAUL, including channels Blavingad is not in. Use after slack_search_as_paul. Only works when Paul himself asks. For a search hit that is a reply, thread_ts is the parent ts in its permalink (a reply ts is also resolved automatically).",
+		Description: "Reads a Slack thread (thread_ts) or the latest messages of a channel AS PAUL, including channels Blavingad is not in. Use after slack_search_as_paul. Only works when Paul himself asks. Paul's token cannot read DM histories (D… channels need im:history/mpim:history, which it lacks): use C…/G… channels. For a search hit that is a reply, thread_ts is the parent ts in its permalink (a reply ts is also resolved automatically).",
 		Params: core.Obj(map[string]any{
 			"channel":   core.Str("Channel ID (C…/G…)."),
 			"thread_ts": core.Str("Parent message timestamp to read a whole thread (optional)."),
@@ -213,7 +226,7 @@ func registerSlackUser(d *Deps) {
 				if strings.Contains(err.Error(), "thread_not_found") {
 					return "", fmt.Errorf("%s (thread_ts must be the PARENT message ts in that exact channel: if the ts came from a search hit that is a reply, use its thread_ts / the 'thread_ts=' param of its permalink, or omit thread_ts to read the channel history)", err.Error())
 				}
-				return "", err
+				return "", slackUserError(err, a.Channel)
 			}
 			d.St.Audit(rc.Actor(), "slack.read_as_user", a.Channel, map[string]any{"thread": a.ThreadTS, "messages": len(msgs)})
 			if len(msgs) == 0 {

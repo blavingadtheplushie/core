@@ -158,6 +158,9 @@ func (d *Deps) mcpDescriptionFor(p *core.Profile) string {
 		}
 		n++
 		fmt.Fprintf(&b, "\n• %s: %s", s.Name, s.Description)
+		if s.Name == "dealabs" {
+			b.WriteString(" Exact remote tools: dealabs_deals (feed=hot|new|vouchers, filters, limit), dealabs_group (group/category slug, filters), dealabs_search (q over recent hot/new/voucher feeds). There is no hot_deals or search_deals tool; use action=list for the current schemas.")
+		}
 	}
 	if n == 0 {
 		b.WriteString(" none available.")
@@ -201,11 +204,11 @@ func (d *Deps) registerMCPTool() {
 		Handler: func(ctx context.Context, rc *core.RunContext, args json.RawMessage) (string, error) {
 			a, err := core.Parse[struct {
 				Action, Server, Tool, URL, Auth, Description, Scope, Policy string
-				RedirectURL                                         string         `json:"redirect_url"`
-				TokenRef                                            string         `json:"token_ref"`
-				ClientID                                            string         `json:"client_id"`
-				Arguments                                           json.RawMessage `json:"arguments"`
-				MaxChars                                            int             `json:"max_chars"`
+				RedirectURL                                                 string          `json:"redirect_url"`
+				TokenRef                                                    string          `json:"token_ref"`
+				ClientID                                                    string          `json:"client_id"`
+				Arguments                                                   json.RawMessage `json:"arguments"`
+				MaxChars                                                    int             `json:"max_chars"`
 			}](args)
 			if err != nil {
 				return "", err

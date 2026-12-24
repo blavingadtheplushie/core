@@ -35,6 +35,30 @@ func TestMistral5FlashOmitsTemperature(t *testing.T) {
 	}
 }
 
+func TestHTTPErrorPermanent(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{http.StatusUnauthorized, `{"error":"bad key"}`, true},
+		{http.StatusPaymentRequired, `{"error":{"type":"insufficient_funds"}}`, true},
+		{http.StatusForbidden, `{"error":"scope"}`, true},
+		{http.StatusNotFound, `{"error":"unknown model"}`, true},
+		{http.StatusBadRequest, `{"error":"bad request"}`, true},
+		{http.StatusRequestTimeout, `{"error":"timeout"}`, false},
+		{http.StatusConflict, `{"error":"conflict"}`, false},
+		{http.StatusTooManyRequests, `{"error":"insufficient_quota"}`, true},
+		{http.StatusTooManyRequests, `{"error":"Too many requests"}`, false},
+		{http.StatusInternalServerError, `{"error":"oops"}`, false},
+	} {
+		e := &HTTPError{StatusCode: tc.status, Body: tc.body}
+		if got := e.Permanent(); got != tc.want {
+			t.Errorf("status %d body %s: Permanent() = %v, want %v", tc.status, tc.body, got, tc.want)
+		}
+	}
+}
+
 func TestRequestHeaders(t *testing.T) {
 	var got http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

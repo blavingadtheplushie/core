@@ -421,7 +421,11 @@ func (r *Runner) Run(parent context.Context, req Request) (res Result) {
 				iter--
 				continue
 			}
-			if ctx.Err() == nil && retries < s.LLMRetries {
+			var httpErr *llm.HTTPError
+			permanent := errors.As(err, &httpErr) && httpErr.Permanent()
+			if permanent {
+				progress(Progress{Kind: "note", Label: "permanent model error, not retrying"})
+			} else if ctx.Err() == nil && retries < s.LLMRetries {
 				retries++
 				progress(Progress{Kind: "note", Label: fmt.Sprintf("model error, retrying (%d/%d)", retries, s.LLMRetries)})
 				if sleepCtx(ctx, time.Duration(retries)*5*time.Second) {

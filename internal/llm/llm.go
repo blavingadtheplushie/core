@@ -88,6 +88,25 @@ type Request struct {
 	OnText func(delta string) `json:"-"`
 }
 
+// HTTPError is an error response from an LLM endpoint. Permanent reports
+// failures that retrying the same request cannot fix (auth, billing/quota, or
+// an invalid request), so callers can fail fast instead of backing off.
+type HTTPError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("LLM HTTP %d: %s", e.StatusCode, e.Body)
+}
+
+func (e *HTTPError) Permanent() bool {
+	if e.StatusCode == http.StatusTooManyRequests {
+		return permanent429([]byte(e.Body))
+	}
+	return e.StatusCode >= 400 && e.StatusCode < 500 && e.StatusCode != http.StatusTooManyRequests && e.StatusCode != http.StatusRequestTimeout && e.StatusCode != http.StatusConflict
+}
+
 type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
@@ -422,11 +441,11 @@ func (c *Client) post(ctx context.Context, url, style string, body any, out any)
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 		resp.Body.Close()
 		if (resp.StatusCode == 429 && !permanent429(data)) || resp.StatusCode >= 500 {
-			lastErr = fmt.Errorf("LLM HTTP %d: %s", resp.StatusCode, textutil.Trunc(string(data), 400))
+			lastErr = &HTTPError{StatusCode: resp.StatusCode, Body: textutil.Trunc(string(data), 400)}
 			continue
 		}
 		if resp.StatusCode >= 400 {
-			return data, fmt.Errorf("LLM HTTP %d: %s", resp.StatusCode, textutil.Trunc(string(data), 800))
+			return data, &HTTPError{StatusCode: resp.StatusCode, Body: textutil.Trunc(string(data), 800)}
 		}
 		if err := json.Unmarshal(data, out); err != nil {
 			return data, fmt.Errorf("unreadable LLM response: %w (%s)", err, textutil.Trunc(string(data), 200))

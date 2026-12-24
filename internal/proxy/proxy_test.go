@@ -141,39 +141,43 @@ func TestModelsListPricing(t *testing.T) {
 }
 
 func TestAuthErrorLongCooldown(t *testing.T) {
-	p := newTestProxy(t)
-	var hits int
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
-		w.WriteHeader(403)
-		io.WriteString(w, `{"error":{"message":"Model x is not available for API key with scope vibe","type":"api_key_scope_not_allowed"}}`)
-	}))
-	defer up.Close()
-	if err := p.SaveUpstream(Upstream{Name: "scoped", Style: "openai", BaseURL: up.URL, Priority: 1, Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	_, key, _ := p.CreateKey("k", "", nil)
-	post := func() {
-		req, _ := http.NewRequest("POST", httptest.NewServer(p.Handler()).URL+"/v1/chat/completions", strings.NewReader(`{"model":"x"}`))
-		req.Header.Set("Authorization", "Bearer "+key)
-		http.DefaultClient.Do(req)
-	}
-	post()
-	if hits != 1 {
-		t.Fatalf("hits %d", hits)
-	}
-	if !p.isDown("scoped") {
-		t.Fatal("403 upstream not cooling down")
-	}
-	p.mu.Lock()
-	left := time.Until(p.downTo["scoped"])
-	p.mu.Unlock()
-	if left < 30*time.Minute {
-		t.Fatalf("403 cooldown too short: %s", left)
-	}
-	post()
-	if hits != 1 {
-		t.Fatalf("403 upstream retried during cooldown (hits=%d)", hits)
+	for _, status := range []int{401, 402, 403} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			p := newTestProxy(t)
+			var hits int
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits++
+				w.WriteHeader(status)
+				io.WriteString(w, `{"error":{"message":"key, scope or billing failure"}}`)
+			}))
+			defer up.Close()
+			if err := p.SaveUpstream(Upstream{Name: "scoped", Style: "openai", BaseURL: up.URL, Priority: 1, Enabled: true}); err != nil {
+				t.Fatal(err)
+			}
+			_, key, _ := p.CreateKey("k", "", nil)
+			post := func() {
+				req, _ := http.NewRequest("POST", httptest.NewServer(p.Handler()).URL+"/v1/chat/completions", strings.NewReader(`{"model":"x"}`))
+				req.Header.Set("Authorization", "Bearer "+key)
+				http.DefaultClient.Do(req)
+			}
+			post()
+			if hits != 1 {
+				t.Fatalf("hits %d", hits)
+			}
+			if !p.isDown("scoped") {
+				t.Fatalf("%d upstream not cooling down", status)
+			}
+			p.mu.Lock()
+			left := time.Until(p.downTo["scoped"])
+			p.mu.Unlock()
+			if left < 30*time.Minute {
+				t.Fatalf("%d cooldown too short: %s", status, left)
+			}
+			post()
+			if hits != 1 {
+				t.Fatalf("%d upstream retried during cooldown (hits=%d)", status, hits)
+			}
+		})
 	}
 }
 

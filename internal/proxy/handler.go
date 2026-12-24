@@ -147,10 +147,11 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, style, path string
 			resp.Body.Close()
 			if retryable(resp.StatusCode, b) {
 				why := fmt.Sprintf("HTTP %d: %s", resp.StatusCode, textutil.Trunc(string(b), 200))
-				// 401/403 mean a bad key or a model the key may not use:
-				// retrying every 2 minutes just burns requests and log lines.
+				// 401/402/403 mean a bad key, exhausted balance/quota, or a
+				// model the key may not use: retrying every 2 minutes just
+				// burns requests and log lines.
 				cool := p.Cooldown
-				if resp.StatusCode == 401 || resp.StatusCode == 403 {
+				if resp.StatusCode == 401 || resp.StatusCode == 402 || resp.StatusCode == 403 {
 					cool = p.AuthCooldown
 				}
 				p.markDownFor(c.up.Name, why, cool)

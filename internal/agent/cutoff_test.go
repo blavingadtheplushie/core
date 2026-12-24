@@ -63,6 +63,24 @@ func TestCutOffGivesUpAfterRetries(t *testing.T) {
 	}
 }
 
+func TestPermanentModelErrorNotRetried(t *testing.T) {
+	calls := 0
+	r, st := emptyRunner(t, &emptyLLM{})
+	st.SetSetting("agent.llm_retries", "3")
+	r.llm = llm.New(serve(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusPaymentRequired)
+		w.Write([]byte(`{"error":{"message":"AI Gateway requires a positive credit balance","type":"insufficient_funds"}}`))
+	}), "")
+	res := r.Run(context.Background(), Request{Source: "web", Text: "hello"})
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1 for a permanent 402", calls)
+	}
+	if res.Status != "error" || !strings.Contains(res.Output, "LLM HTTP 402") {
+		t.Fatalf("status = %q output = %q", res.Status, res.Output)
+	}
+}
+
 func serve(t *testing.T, h http.HandlerFunc) string {
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)

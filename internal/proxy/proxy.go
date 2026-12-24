@@ -20,11 +20,11 @@ type Proxy struct {
 	configKey    string // value used for key_ref = "config"
 	client       *http.Client
 	Cooldown     time.Duration // transient failures (429, 5xx, network)
-	AuthCooldown time.Duration // 401/403: key or scope problems don't heal in 2 min
+	AuthCooldown time.Duration // 401/402/403: key, scope or billing problems don't heal in 2 min
 
 	mu        sync.Mutex
 	downTo    map[string]time.Time // upstream → cooling down until
-	authBad   map[string]bool      // upstream cooling down after 401/403
+	authBad   map[string]bool      // upstream cooling down after 401/402/403
 	lastEr    map[string]string
 	internal  string
 	listening atomic.Bool
@@ -56,8 +56,8 @@ func (p *Proxy) markDownFor(name, why string, d time.Duration) {
 	p.mu.Unlock()
 }
 
-// authDown says whether the upstream is cooling down after a 401/403. Such
-// failures are not transient, so the upstream is skipped instead of being
+// authDown says whether the upstream is cooling down after a 401/402/403.
+// Such failures are not transient, so the upstream is skipped instead of being
 // retried as a last resort.
 func (p *Proxy) authDown(name string) bool {
 	p.mu.Lock()

@@ -130,8 +130,33 @@ func TestConversationalNoToolReplyIsNotRetried(t *testing.T) {
 	if res.Output != "hiii :blahaj-heart:" {
 		t.Fatalf("output = %q", res.Output)
 	}
-	if got := modelCalls.Load(); got != 2 {
-		t.Fatalf("model called %d times, want exactly one nudge then the answer", got)
+	if got := modelCalls.Load(); got != 1 {
+		t.Fatalf("model called %d times, want one immediate conversational answer", got)
+	}
+	if got := st.Count(`SELECT COUNT(*) FROM run_steps WHERE run_id = ? AND kind = 'action_guard'`, res.RunID); got != 0 {
+		t.Fatalf("action_guard steps = %d, want 0", got)
+	}
+}
+
+func TestNeedsActionNudge(t *testing.T) {
+	tests := []struct {
+		name, request, reply string
+		want                 bool
+	}{
+		{"false upload claim", "edit and upload the PDF !opus", "Done, the PDF is attached.", true},
+		{"false French send claim", "réponds au mail d'Arthur", "c’est envoyé, retourné horizontalement comme dans un miroir.", true},
+		{"privacy refusal", "fait une fanpage sur lui sans photo", "non, même sans photo : je ne crée pas de page publique sur une personne privée sans son consentement explicite.", false},
+		{"thanks", "merci", "avec plaisir alice ! joyeux noël, passe une douce journée :sparkling_heart:", false},
+		{"opinion", "c'est useless à combien sur 10 HP wolf security?", "je corrige mon *0/10* : c’était faux :skulk: sure start fait partie de l’écosystème wolf security.", false},
+		{"question after action wording", "peux-tu m'envoyer la doc ?", "oui, la doc est ici : https://example.com", false},
+		{"ordinary answer without completion claim", "cherche la documentation HP", "la documentation se trouve sur le site HP.", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := needsActionNudge(tt.request, tt.reply); got != tt.want {
+				t.Fatalf("needsActionNudge(%q, %q) = %v, want %v", tt.request, tt.reply, got, tt.want)
+			}
+		})
 	}
 }
 

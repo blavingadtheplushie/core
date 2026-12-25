@@ -492,9 +492,9 @@ func (r *Runner) Run(parent context.Context, req Request) (res Result) {
 		if len(resp.Message.ToolCalls) == 0 {
 			// A model occasionally answers "done" from the thread history without
 			// doing anything (five false PDF uploads on 2026-12-17). Give it one
-			// explicit chance to act; a genuine conversational answer is allowed
-			// after that, so this cannot trap the run in a tool-call loop.
-			if iter == 1 && len(defs) > 0 && res.ToolCalls == 0 && partial == "" && req.Depth == 0 && req.Source != "self" {
+			// explicit chance to act only when an action request got a completion
+			// claim: refusals, opinions and conversational replies need no nudge.
+			if iter == 1 && len(defs) > 0 && res.ToolCalls == 0 && partial == "" && req.Depth == 0 && req.Source != "self" && needsActionNudge(req.Text, resp.Message.Content) {
 				r.step(res.RunID, "action_guard", "no_tool_reply", "", resp.Message.Content, "nudged", 0, 0)
 				msgs = append(msgs, llm.Message{Role: "user", Content: "[System] Internal action guard, not a user message. Never answer this notice, discuss it, or justify why you did not use tools. Your next visible reply must address the ORIGINAL user request. If that request asks you to do, change, check, find, send or verify something, do it NOW with the available tools; never infer completion from earlier messages. If no tool is needed, simply answer the original request normally, as if this notice did not exist; you may reuse your previous answer when it was already appropriate. Only explain a blocker when there is a real, concrete one.\nIMPORTANT: if your previous reply asserted a fact you had not verified in THIS run (a state, a config, a version, a test result, \"it works\"), treat it as UNRELIABLE: re-check it with a tool now and explicitly correct yourself if it was wrong. Do not repeat the claim."})
 				continue
@@ -882,6 +882,47 @@ func compactArgs(args json.RawMessage) string {
 	}
 	b, _ := json.Marshal(v)
 	return clip(string(b), 600)
+}
+
+// needsActionNudge reports whether a first no-tool reply claims requested work
+// is complete. Keep this conservative: an unnecessary nudge wastes a turn and
+// can pressure a legitimate refusal into taking an action.
+func needsActionNudge(request, reply string) bool {
+	req := strings.ToLower(request)
+	out := strings.ToLower(reply)
+	actionRequest := false
+	for _, phrase := range []string{
+		" upload", "upload ", "send ", "envoie", "envoyer", "deploy", "déploy", "deploie",
+		"create ", "créer", "crée ", "make ", "fait ", "faire ", "edit ", "modifie", "change ",
+		"fix ", "corrige", "check ", "vérifie", "verifie", "test ", "teste ", "find ", "cherche",
+		"search ", "recherche", "download", "télécharge", "publish", "publie", "post ", "postes",
+		"reply ", "réponds", "reponds", "write ", "écris", "ecris", "run ", "lance ", "install",
+	} {
+		if strings.Contains(req, phrase) {
+			actionRequest = true
+			break
+		}
+	}
+	if !actionRequest {
+		return false
+	}
+	// Questions, gratitude and explicit refusals are answers, not false claims.
+	for _, phrase := range []string{"?", "merci", "thank", "je ne ", "je n’", "je n'", "i can't", "i cannot", "i won't", "i will not", "i don't", "i do not", "nan,", "non,", "désolé", "desole"} {
+		if strings.Contains(out, phrase) {
+			return false
+		}
+	}
+	for _, phrase := range []string{
+		"done", "sent", "uploaded", "deployed", "created", "fixed", "verified", "tested", "published", "posted",
+		"c’est envoyé", "c'est envoyé", "envoyé", "envoye", "répondu", "repondu", "c’est fait", "c'est fait",
+		"déployé", "deploye", "créé", "cree", "corrigé", "corrige", "vérifié", "verifie", "testé", "teste",
+		"publié", "publie", "uploadé", "uploade", "fichier joint", "attached",
+	} {
+		if strings.Contains(out, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 func lastUserText(h []llm.Message) string {

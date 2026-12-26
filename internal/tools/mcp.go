@@ -44,8 +44,11 @@ func (d *Deps) mcpServer(name string) (mcp.Server, bool) {
 func (d *Deps) SaveMCPServer(s mcp.Server) error {
 	s.Name = slugify(s.Name)
 	s.URL = strings.TrimSpace(s.URL)
-	if s.Name == "" || !strings.HasPrefix(s.URL, "http") {
-		return errors.New("name and an http(s) url are required")
+	if s.Name == "" {
+		return errors.New("server name is required (use the server field for action=add)")
+	}
+	if !strings.HasPrefix(s.URL, "http://") && !strings.HasPrefix(s.URL, "https://") {
+		return errors.New("an http(s) url is required (use the url field for action=add)")
 	}
 	switch s.Auth {
 	case "", "none":
@@ -150,7 +153,7 @@ func (d *Deps) mcpDescription() string { return d.mcpDescriptionFor(nil) }
 // mcpDescriptionFor lists only the servers the profile may use.
 func (d *Deps) mcpDescriptionFor(p *core.Profile) string {
 	var b strings.Builder
-	b.WriteString("Calls a remote MCP server (Streamable HTTP; auth and OAuth token refresh handled, tokens in the vault). Actions: servers (configured servers + status), list (server → its tools with schemas), call (server + tool + arguments), auth_start / auth_finish (OAuth: give the human the URL; it redirects to the admin dashboard, which captures the token by itself — auth_finish only when auth_start says to paste a 127.0.0.1 URL), add (name, url, auth none|bearer|oauth, token_ref vault://…, description). Images returned by tools are saved under /workspace/mcp/<server>/. Servers:")
+	b.WriteString("Calls a remote MCP server (Streamable HTTP; auth and OAuth token refresh handled, tokens in the vault). Actions: servers (configured servers + status), list (server → its tools with schemas), call (server + tool + arguments), auth_start / auth_finish (OAuth: give the human the URL; it redirects to the admin dashboard, which captures the token by itself — auth_finish only when auth_start says to paste a 127.0.0.1 URL), add (server = name, url, auth none|bearer|oauth, token_ref vault://…, description; name is also accepted as an alias for server). Images returned by tools are saved under /workspace/mcp/<server>/. Servers:")
 	n := 0
 	for _, s := range d.MCPServers() {
 		if !s.Enabled || s.Policy == "off" || !p.AllowsMCP(s.Name) {
@@ -181,11 +184,12 @@ func (d *Deps) registerMCPTool() {
 		CallPolicy:  d.mcpPolicy,
 		Params: core.Obj(map[string]any{
 			"action":       core.Enum("Action.", "servers", "list", "call", "auth_start", "auth_finish", "add", "remove"),
-			"server":       core.Str("Server name (see servers), or a raw https URL for a public server."),
+			"server":       core.Str("Server name (see servers), a raw https URL for a public server, or the new server's name for action=add."),
 			"tool":         core.Str("Remote tool name (call)."),
 			"arguments":    map[string]any{"type": "object", "description": "Remote tool arguments (call)."},
 			"max_chars":    core.Int("Truncate output (default 15000)."),
 			"redirect_url": core.Str("auth_finish: the full URL you landed on."),
+			"name":         core.Str("add: alias for server (the new server's name)."),
 			"url":          core.Str("add: server URL."),
 			"auth":         core.Enum("add: auth mode.", "none", "bearer", "oauth"),
 			"token_ref":    core.Str("add (bearer): vault://Item/field."),
@@ -203,12 +207,12 @@ func (d *Deps) registerMCPTool() {
 		},
 		Handler: func(ctx context.Context, rc *core.RunContext, args json.RawMessage) (string, error) {
 			a, err := core.Parse[struct {
-				Action, Server, Tool, URL, Auth, Description, Scope, Policy string
-				RedirectURL                                                 string          `json:"redirect_url"`
-				TokenRef                                                    string          `json:"token_ref"`
-				ClientID                                                    string          `json:"client_id"`
-				Arguments                                                   json.RawMessage `json:"arguments"`
-				MaxChars                                                    int             `json:"max_chars"`
+				Action, Server, Name, Tool, URL, Auth, Description, Scope, Policy string
+				RedirectURL                                                       string          `json:"redirect_url"`
+				TokenRef                                                          string          `json:"token_ref"`
+				ClientID                                                          string          `json:"client_id"`
+				Arguments                                                         json.RawMessage `json:"arguments"`
+				MaxChars                                                          int             `json:"max_chars"`
 			}](args)
 			if err != nil {
 				return "", err
@@ -255,12 +259,16 @@ func (d *Deps) registerMCPTool() {
 				if !rc.Profile.AllowsMCP("") {
 					return "", errors.New("adding MCP servers needs full MCP access in your access profile")
 				}
-				s := mcp.Server{Name: a.Server, URL: a.URL, Auth: a.Auth, TokenRef: a.TokenRef, Description: a.Description, Enabled: true, Policy: a.Policy, Scope: a.Scope}
+				name := a.Server
+				if name == "" {
+					name = a.Name // accept the documented alias instead of failing opaquely
+				}
+				s := mcp.Server{Name: name, URL: a.URL, Auth: a.Auth, TokenRef: a.TokenRef, Description: a.Description, Enabled: true, Policy: a.Policy, Scope: a.Scope}
 				if err := d.SaveMCPServer(s); err != nil {
 					return "", err
 				}
 				d.St.Audit(rc.Actor(), "mcp.server_save", s.Name, map[string]string{"url": s.URL, "auth": s.Auth})
-				return "saved server " + slugify(a.Server) + (map[bool]string{true: " — now run auth_start", false: ""}[a.Auth == "oauth"]), nil
+				return "saved server " + slugify(name) + (map[bool]string{true: " — now run auth_start", false: ""}[a.Auth == "oauth"]), nil
 			}
 			if a.Action == "remove" {
 				if !rc.Profile.AllowsMCP("") {

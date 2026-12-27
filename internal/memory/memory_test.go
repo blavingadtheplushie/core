@@ -42,8 +42,8 @@ func TestEmbeddingFailureCircuitBreaker(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		w.WriteHeader(http.StatusPaymentRequired)
-		json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": "monthly quota exhausted"}})
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": "temporary failure"}})
 	}))
 	defer srv.Close()
 	st, err := store.Open(t.TempDir())
@@ -68,11 +68,109 @@ func TestEmbeddingFailureCircuitBreaker(t *testing.T) {
 	}
 }
 
-func TestEmbeddingSuccessResetsCircuitBreaker(t *testing.T) {
+func TestPermanentEmbeddingFailureOpensCircuitImmediately(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) <= 3 {
-			w.WriteHeader(http.StatusPaymentRequired)
+		calls.Add(1)
+		w.WriteHeader(http.StatusPaymentRequired)
+		json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{
+			"message": "monthly included API usage is used up; resets 2027-01-01",
+			"type":    "billing_api_budget_exhausted",
+		}})
+	}))
+	defer srv.Close()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(st, llm.New(srv.URL, ""), "fake-embed")
+	for i := 0; i < 20; i++ {
+		if got := m.embedTimeout(context.Background(), "quota is exhausted", time.Second); got != nil {
+			t.Fatal("failed embedding returned a vector")
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("permanent embedding failure called endpoint %d times, want exactly 1", got)
+	}
+	m.embedMu.Lock()
+	retryIn := time.Until(m.embedRetryAt)
+	m.embedMu.Unlock()
+	if retryIn < 59*time.Minute || retryIn > time.Hour {
+		t.Fatalf("permanent failure retry delay = %v, want about 1h", retryIn)
+	}
+}
+
+func TestBackfillContinuesAfterIsolatedTransientFailure(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			// Non-permanent and below the three-failure circuit threshold.
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"index": 0, "embedding": []float32{1, 0}}}})
+	}))
+	defer srv.Close()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"first", "second", "third"} {
+		if _, err := st.DB.Exec(`INSERT INTO memories(kind,content,created_at,updated_at) VALUES('fact',?,?,?)`, content, store.Now(), store.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := New(st, llm.New(srv.URL, ""), "fake-embed")
+	m.Backfill(context.Background())
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("backfill made %d calls after an isolated failure, want 3", got)
+	}
+	var embedded int
+	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL`).Scan(&embedded); err != nil {
+		t.Fatal(err)
+	}
+	if embedded != 2 {
+		t.Fatalf("backfill stored %d embeddings, want 2", embedded)
+	}
+}
+
+func TestBackfillStopsAfterFirstFailureAndReportsRealCount(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusPaymentRequired)
+	}))
+	defer srv.Close()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"first", "second", "third"} {
+		if _, err := st.DB.Exec(`INSERT INTO memories(kind,content,created_at,updated_at) VALUES('fact',?,?,?)`, content, store.Now(), store.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := New(st, llm.New(srv.URL, ""), "fake-embed")
+	m.Backfill(context.Background())
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("failed backfill made %d embedding calls, want 1", got)
+	}
+	var embedded int
+	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL`).Scan(&embedded); err != nil {
+		t.Fatal(err)
+	}
+	if embedded != 0 {
+		t.Fatalf("failed backfill stored %d embeddings, want 0", embedded)
+	}
+}
+
+func TestEmbeddingSuccessResetsCircuitBreaker(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			// Non-permanent 409: the LLM client does not retry it internally.
+			w.WriteHeader(http.StatusConflict)
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"index": 0, "embedding": []float32{1, 0}}}})
@@ -85,10 +183,11 @@ func TestEmbeddingSuccessResetsCircuitBreaker(t *testing.T) {
 	m := New(st, llm.New(srv.URL, ""), "fake-embed")
 	for i := 0; i < 3; i++ {
 		m.embedTimeout(context.Background(), "failure", time.Second)
+		m.embedMu.Lock()
+		m.embedRetryAt = time.Time{}
+		m.embedMu.Unlock()
 	}
-	m.embedMu.Lock()
-	m.embedRetryAt = time.Now().Add(-time.Second)
-	m.embedMu.Unlock()
+	fail.Store(false)
 	if got := m.embedTimeout(context.Background(), "provider recovered", time.Second); len(got) != 2 {
 		t.Fatalf("recovered provider returned %v", got)
 	}

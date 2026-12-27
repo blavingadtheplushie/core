@@ -90,13 +90,24 @@ func (s *Service) embedTimeout(ctx context.Context, text string, timeout time.Du
 	return out[0]
 }
 
-// embedFailed opens a circuit after three consecutive failures. An exhausted
-// monthly quota must not turn every recall and memory write into another API
-// call (354 failures in 24 h on 2026-12-17); keyword search remains available.
+// embedFailed opens a circuit after three consecutive transient failures, or
+// immediately for permanent auth/billing/quota errors. An exhausted monthly
+// quota must not turn every recall and memory write into another API call
+// (354 failures in 24 h on 2026-12-17); keyword search remains available.
 func (s *Service) embedFailed(err error) {
 	s.embedMu.Lock()
 	defer s.embedMu.Unlock()
 	s.embedFailures++
+	var httpErr *llm.HTTPError
+	permanent := errors.As(err, &httpErr) && httpErr.Permanent()
+	if permanent {
+		// Auth/billing/quota errors will not be fixed by another request a few
+		// minutes later. Open the circuit at once and probe hourly instead of
+		// letting a 500-item backfill hammer an exhausted provider.
+		s.embedRetryAt = time.Now().Add(time.Hour)
+		slog.Warn("embedding permanently unavailable; using keyword search and retrying in 1h", "err", err)
+		return
+	}
 	if s.embedFailures < 3 {
 		slog.Warn("embedding failed", "err", err)
 		return
@@ -179,16 +190,27 @@ func (s *Service) Backfill(ctx context.Context) {
 		items = append(items, it)
 	}
 	rows.Close()
+	embedded := 0
 	for _, it := range items {
 		if v := s.embed(ctx, it.text); v != nil {
 			s.st.DB.Exec(`UPDATE memories SET embedding = ? WHERE id = ?`, encode(v), it.id)
 			s.mu.Lock()
 			s.vectors[it.id] = v
 			s.mu.Unlock()
+			embedded++
+			continue
+		}
+		// Stop once the circuit is cooling down (or the caller cancelled).
+		// Isolated transient failures still allow the remaining items to run.
+		s.embedMu.Lock()
+		cooling := time.Now().Before(s.embedRetryAt)
+		s.embedMu.Unlock()
+		if cooling || ctx.Err() != nil {
+			break
 		}
 	}
-	if len(items) > 0 {
-		slog.Info("memory embeddings backfilled", "count", len(items))
+	if embedded > 0 {
+		slog.Info("memory embeddings backfilled", "count", embedded, "remaining", len(items)-embedded)
 	}
 }
 

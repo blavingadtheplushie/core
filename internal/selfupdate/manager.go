@@ -66,6 +66,20 @@ func run(ctx context.Context, dir string, env []string, name string, args ...str
 	return strings.TrimSpace(out.String()), err
 }
 
+// testFailures extracts the actionable lines from go test output so callers
+// (and the daily self-review, which only keeps a short sample) see the failed
+// test names before cosmetic hints such as gofmt -l.
+func testFailures(log string) []string {
+	var failures []string
+	for _, line := range strings.Split(log, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "--- FAIL:") || strings.HasPrefix(line, "FAIL\t") || strings.HasPrefix(line, "panic:") {
+			failures = append(failures, line)
+		}
+	}
+	return failures
+}
+
 func (m *Manager) git(ctx context.Context, args ...string) (string, error) {
 	return run(ctx, m.cfg.SourceDir, nil, "git", args...)
 }
@@ -266,6 +280,9 @@ func (m *Manager) Build(ctx context.Context, runTests bool) (string, string, err
 	}
 	if runTests {
 		if err := step("go test", "go", "test", "./..."); err != nil {
+			if failures := testFailures(log.String()); len(failures) > 0 {
+				return "", log.String(), fmt.Errorf("go test failed: %s: %w", strings.Join(failures, "; "), err)
+			}
 			return "", log.String(), err
 		}
 	}

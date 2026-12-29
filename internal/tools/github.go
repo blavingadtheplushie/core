@@ -92,6 +92,21 @@ func strip(v any) {
 	}
 }
 
+// githubSearchQuery adds the qualifier GitHub requires for issue searches.
+// Without it, /search/issues rejects the whole query with HTTP 422.
+func githubSearchQuery(searchType, query string) string {
+	if searchType != "issues" {
+		return query
+	}
+	for _, field := range strings.Fields(query) {
+		switch strings.ToLower(field) {
+		case "is:issue", "is:pull-request":
+			return query
+		}
+	}
+	return strings.TrimSpace(query) + " is:issue"
+}
+
 func registerGitHub(d *Deps) {
 	ok := d.Cfg.GitHubConfigured
 
@@ -123,15 +138,16 @@ func registerGitHub(d *Deps) {
 
 	d.Reg.Add(&core.Tool{
 		Name: "github_search", Category: "github", Emoji: "🔭", Available: ok,
-		Description: "Searches GitHub: repos, code, issues/PRs or users.",
+		Description: "Searches GitHub: repos, code, issues/PRs or users. For type=issues, is:issue is added automatically when neither is:issue nor is:pull-request is present (GitHub otherwise returns HTTP 422).",
 		Params: core.Obj(map[string]any{
 			"type":  core.Enum("Search type.", "repositories", "code", "issues", "users"),
-			"query": core.Str("GitHub query (GitHub search syntax, e.g. 'language:go stars:>500 slack bot')."),
+			"query": core.Str("GitHub query (GitHub search syntax, e.g. 'language:go stars:>500 slack bot'). For issues, include is:pull-request to search PRs only; otherwise is:issue is added automatically."),
 		}, "type", "query"),
 		Summarize: summarizeField("GitHub: ", "query", 60),
 		Handler: func(ctx context.Context, rc *core.RunContext, args json.RawMessage) (string, error) {
 			a, _ := core.Parse[struct{ Type, Query string }](args)
-			status, data, err := d.gh(ctx, "GET", "/search/"+a.Type+"?per_page=10&q="+url.QueryEscape(a.Query), nil)
+			query := githubSearchQuery(a.Type, a.Query)
+			status, data, err := d.gh(ctx, "GET", "/search/"+a.Type+"?per_page=10&q="+url.QueryEscape(query), nil)
 			if err != nil {
 				return "", err
 			}

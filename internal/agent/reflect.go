@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -182,6 +184,72 @@ func (r *Runner) DigestChannel(ctx context.Context, channel string) error {
 	return err
 }
 
+// writeToolFailures separates unresolved errors from ones followed by a
+// successful call to the same tool in the same run. A failed self_build during
+// iterative work is useful history, but it is not a current bug once a later
+// build passed; the review should not send the agent chasing that ghost.
+func writeToolFailures(b *strings.Builder, st *store.Store, since string) {
+	rows, err := st.Rows(`SELECT name, COUNT(*) AS n, MAX(substr(output,1,200)) AS sample,
+		CASE WHEN EXISTS (
+			SELECT 1 FROM run_steps later
+			WHERE later.run_id = run_steps.run_id AND later.kind = 'tool'
+			  AND later.name = run_steps.name AND later.status = 'ok' AND later.id > run_steps.id
+		) THEN 1 ELSE 0 END AS recovered
+		FROM run_steps
+		WHERE kind = 'tool' AND status = 'error' AND created_at > ?
+		GROUP BY name, recovered`, since)
+	if err != nil {
+		return
+	}
+	type failure struct {
+		name, sample string
+		n            int
+	}
+	var unresolved, recovered []failure
+	for _, row := range rows {
+		n, _ := strconv.Atoi(fmt.Sprint(row["n"]))
+		f := failure{name: fmt.Sprint(row["name"]), sample: fmt.Sprint(row["sample"]), n: n}
+		if fmt.Sprint(row["recovered"]) == "1" {
+			recovered = append(recovered, f)
+		} else {
+			unresolved = append(unresolved, f)
+		}
+	}
+	// Keep the report deterministic and put the noisiest tools first, as before.
+	sort.Slice(unresolved, func(i, j int) bool {
+		if unresolved[i].n != unresolved[j].n {
+			return unresolved[i].n > unresolved[j].n
+		}
+		return unresolved[i].name < unresolved[j].name
+	})
+	sort.Slice(recovered, func(i, j int) bool {
+		if recovered[i].n != recovered[j].n {
+			return recovered[i].n > recovered[j].n
+		}
+		return recovered[i].name < recovered[j].name
+	})
+	for i := range unresolved {
+		if i == 10 {
+			break
+		}
+		if i == 0 {
+			b.WriteString("\n### Failing tools\n")
+		}
+		f := unresolved[i]
+		fmt.Fprintf(b, "- %v ×%v : %v\n", f.name, f.n, textutil.Short(f.sample, 180))
+	}
+	for i := range recovered {
+		if i == 10 {
+			break
+		}
+		if i == 0 {
+			b.WriteString("\n### Recovered tool errors (later same-tool call succeeded in the same run; check before fixing)\n")
+		}
+		f := recovered[i]
+		fmt.Fprintf(b, "- %v ×%v : %v\n", f.name, f.n, textutil.Short(f.sample, 180))
+	}
+}
+
 // SelfReview is the daily introspection run: the agent looks at its
 // failures and feedback and improves itself autonomously.
 func (r *Runner) SelfReview(ctx context.Context) Result {
@@ -201,12 +269,7 @@ func (r *Runner) SelfReview(ctx context.Context) Result {
 			fmt.Fprintf(&b, "- %v Q: %v\n  R: %v\n", x["id"], textutil.Short(fmt.Sprint(x["input"]), 150), textutil.Short(fmt.Sprint(x["output"]), 250))
 		}
 	}
-	if rows, err := r.st.Rows(`SELECT name, COUNT(*) AS n, MAX(substr(output,1,200)) AS sample FROM run_steps WHERE kind = 'tool' AND status = 'error' AND created_at > ? GROUP BY name ORDER BY n DESC LIMIT 10`, since); err == nil && len(rows) > 0 {
-		b.WriteString("\n### Failing tools\n")
-		for _, x := range rows {
-			fmt.Fprintf(&b, "- %v ×%v : %v\n", x["name"], x["n"], textutil.Short(fmt.Sprint(x["sample"]), 180))
-		}
-	}
+	writeToolFailures(&b, r.st, since)
 	if rows, err := r.st.Rows(`SELECT tool, summary FROM approvals WHERE created_at > ? AND status = 'denied' LIMIT 10`, since); err == nil && len(rows) > 0 {
 		b.WriteString("\n### Actions denied by humans\n")
 		for _, x := range rows {

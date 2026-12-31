@@ -23,6 +23,8 @@ const reflectPrompt = `You are the memory module of an AI agent named %s. Analyz
 - lessons: a mistake the agent made and how to avoid it, or an approach that worked well;
 - important dated events (X deployed at some URL, a release…).
 Ignore small talk, short-lived info, anything already under "Already known", and secrets (tokens, passwords: NEVER).
+Routine scheduled checks that ended [SILENT] are not durable events by themselves: do not save "nothing changed", an ordinary successful watch/cleanup, or a state-file update. Keep only a genuinely new fact, decision, failure, or user-visible outcome; the task's state file already records the check.
+Do not duplicate a fact the agent already explicitly saved with memory_save during this exchange.
 Each memory must be a precise, self-contained sentence (with names, absolute dates, URLs).
 
 Reply with strict JSON:

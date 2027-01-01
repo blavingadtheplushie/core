@@ -164,6 +164,77 @@ func TestBackfillStopsAfterFirstFailureAndReportsRealCount(t *testing.T) {
 	}
 }
 
+func TestRunBackfillRetriesAfterProviderRecovery(t *testing.T) {
+	var calls atomic.Int32
+	var healthy atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if !healthy.Load() {
+			w.WriteHeader(http.StatusPaymentRequired)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"index": 0, "embedding": []float32{1, 0}}}})
+	}))
+	defer srv.Close()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.Exec(`INSERT INTO memories(kind,content,created_at,updated_at) VALUES('fact','saved during the outage',?,?)`, store.Now(), store.Now()); err != nil {
+		t.Fatal(err)
+	}
+	m := New(st, llm.New(srv.URL, ""), "fake-embed")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		m.RunBackfill(ctx, 10*time.Millisecond)
+		close(done)
+	}()
+	// The first pass opens the permanent-failure circuit. Recovery must not
+	// require a process restart or a new memory write.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		m.embedMu.Lock()
+		retryAt := m.embedRetryAt
+		m.embedMu.Unlock()
+		if retryAt.After(time.Now().Add(59 * time.Minute)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("first backfill did not open the permanent-failure circuit; calls=%d", calls.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("first backfill made %d calls, want 1", got)
+	}
+	m.embedMu.Lock()
+	m.embedRetryAt = time.Now().Add(-time.Second)
+	m.embedMu.Unlock()
+	healthy.Store(true)
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		var embedded int
+		if err := st.DB.QueryRow(`SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL`).Scan(&embedded); err != nil {
+			t.Fatal(err)
+		}
+		if embedded == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("hourly backfill did not retry after the provider recovered")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("backfill loop did not stop on context cancellation")
+	}
+}
+
 func TestEmbeddingSuccessResetsCircuitBreaker(t *testing.T) {
 	var fail atomic.Bool
 	fail.Store(true)

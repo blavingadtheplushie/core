@@ -335,7 +335,7 @@ func serve() int {
 		}
 	}
 	go sched.Run(ctx)
-	go mem.Backfill(ctx)
+	go mem.RunBackfill(ctx, time.Hour)
 	go selfReviewLoop(ctx, runner, cfg, selfReview)
 	go self.WatchRestartRequests(ctx)
 	if vc.Enabled() {

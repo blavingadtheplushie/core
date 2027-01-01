@@ -214,6 +214,27 @@ func (s *Service) Backfill(ctx context.Context) {
 	}
 }
 
+// RunBackfill retries the bounded backfill hourly. A provider can recover
+// while the process keeps running (for example after a monthly quota reset):
+// a startup-only backfill would leave those memories without vectors until
+// the next restart. Each pass still stops at the circuit breaker, so an
+// unavailable provider costs at most one probe per hour.
+func (s *Service) RunBackfill(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = time.Hour
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		s.Backfill(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 type SaveResult struct {
 	ID     int64 `json:"id"`
 	Merged bool  `json:"merged"`

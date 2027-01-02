@@ -100,6 +100,25 @@ func (c *Client) loadOAuth(ctx context.Context, s Server) (OAuthState, error) {
 	return st, err
 }
 
+type tokenRequestError struct {
+	status int
+	body   string
+}
+
+func (e *tokenRequestError) Error() string {
+	return fmt.Sprintf("HTTP %d: %.300s", e.status, e.body)
+}
+
+func (e *tokenRequestError) invalidGrant() bool {
+	if e.status != http.StatusBadRequest {
+		return false
+	}
+	var payload struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal([]byte(e.body), &payload) == nil && payload.Error == "invalid_grant"
+}
+
 // Refresh exchanges the refresh token (also used on 401).
 func (c *Client) refresh(ctx context.Context, s Server, st *OAuthState) error {
 	if st.RefreshToken == "" || st.TokenEndpoint == "" {
@@ -110,6 +129,10 @@ func (c *Client) refresh(ctx context.Context, s Server, st *OAuthState) error {
 		f.Set("client_secret", st.ClientSecret)
 	}
 	if err := c.tokenRequest(ctx, st, f); err != nil {
+		var requestErr *tokenRequestError
+		if errors.As(err, &requestErr) && requestErr.invalidGrant() {
+			return fmt.Errorf("%s OAuth authorization expired or was revoked; reconnect it with mcp action=auth_start server=%s (or https://admin.blavingad.ink/#/mcp), then retry: %w", s.Name, s.Name, err)
+		}
 		return fmt.Errorf("token refresh failed: %w", err)
 	}
 	return c.Store.SaveOAuth(ctx, s.OAuthItem(), *st)
@@ -126,7 +149,7 @@ func (c *Client) tokenRequest(ctx context.Context, st *OAuthState, f url.Values)
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("HTTP %d: %.300s", resp.StatusCode, b)
+		return &tokenRequestError{status: resp.StatusCode, body: string(b)}
 	}
 	var t struct {
 		AccessToken  string `json:"access_token"`

@@ -87,6 +87,27 @@ func TestOAuthRefreshOn401AndCall(t *testing.T) {
 	}
 }
 
+func TestOAuthInvalidGrantAsksForReconnect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"invalid_grant","error_description":"The provided authorization grant is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client."}`))
+	}))
+	defer srv.Close()
+	s := Server{Name: "hcb", URL: srv.URL + "/mcp", Auth: "oauth", Enabled: true}
+	st := &memStore{m: map[string]string{}}
+	st.SaveOAuth(context.Background(), s.OAuthItem(), OAuthState{TokenEndpoint: srv.URL + "/token", ClientID: "c", AccessToken: "stale", RefreshToken: "revoked", ExpiresAt: time.Now().Unix() + 9999})
+	c := &Client{Store: st}
+	_, err := c.token(context.Background(), s, true)
+	if err == nil {
+		t.Fatal("expected the revoked grant to fail")
+	}
+	for _, want := range []string{"hcb", "auth_start", "admin.blavingad.ink/#/mcp", "invalid_grant"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+}
+
 func TestUnknownToolListsAdvertisedNames(t *testing.T) {
 	srv := fake(t)
 	defer srv.Close()
